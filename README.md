@@ -12,6 +12,7 @@ arrgate init --config arrgate.yaml
 arrgate discover --config arrgate.yaml
 arrgate import --output arrgate.import.yaml
 arrgate plan --config arrgate.yaml
+arrgate preflight --config arrgate.yaml
 arrgate apply --config arrgate.yaml --dry-run
 arrgate verify --config arrgate.yaml
 ```
@@ -30,6 +31,11 @@ published ports from protected applications, and recreates only the affected
 Caddy/Servarr services. `--non-interactive` deliberately requires `--approve`.
 
 `import` is deliberately non-destructive: it emits disabled candidates only. Review the generated upstreams, replace the example DNS names, set the Authentik URL and policy, then explicitly enable applications.
+
+`preflight` proves the safety prerequisite for `external_auth`: either a configured
+Compose transaction will remove protected published ports, or Docker discovery
+must confirm that every backend is already private. `apply` enforces the same
+gate and refuses to enable external authentication when that proof is missing.
 
 ## Operational commands
 

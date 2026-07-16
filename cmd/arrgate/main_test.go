@@ -15,7 +15,7 @@ func TestApplyAndRollbackManagedCaddyArtifact(t *testing.T) {
 	c.Identity.BaseURL = "https://auth.example.test"
 	c.Proxy.ManagedDir = filepath.Join(dir, "managed")
 	c.Policies["admins"] = config.Policy{}
-	c.Applications["sonarr"] = config.Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", Strategy: "external_auth", API: config.API{Exposure: "internal"}}
+	c.Applications["sonarr"] = config.Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", Strategy: "forward_auth_plus_native", API: config.API{Exposure: "internal"}}
 	b, err := c.Marshal()
 	if err != nil {
 		t.Fatal(err)
@@ -79,5 +79,25 @@ func TestApplyRejectsMissingAuthentikSecretAndRollsBackArtifact(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(c.Proxy.ManagedDir, "arrgate.caddy")); !os.IsNotExist(err) {
 		t.Fatalf("artifact persisted after rejected apply: %v", err)
+	}
+}
+
+func TestPreflightWithoutExternalAuthDoesNotRequireDocker(t *testing.T) {
+	dir := t.TempDir()
+	c := config.Default()
+	c.Identity.Provider = "oidcproxy"
+	c.Identity.BaseURL = "https://auth.example.test"
+	b, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "arrgate.yaml")
+	if err := os.WriteFile(configPath, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := newRoot()
+	root.SetArgs([]string{"--config", configPath, "--state-dir", filepath.Join(dir, "state"), "preflight", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
 	}
 }

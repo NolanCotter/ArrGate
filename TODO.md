@@ -9,6 +9,7 @@
 - [x] Implement plan, apply (safe managed Caddy artifacts), verify, doctor, recovery, and rollback command paths.
 - [x] Add safe disabled-stack import, policy/application inspection, redacted audit logs, and support bundles.
 - [x] Model managed private-network isolation and block External authentication plans with discovered published backend ports.
+- [x] Enforce external-auth isolation preflight during apply and expose it as an operator-facing command.
 - [ ] Complete Authentik group/MFA-policy and outpost lifecycle, then add authenticated end-to-end deployment tests.
 - [ ] Add live Traefik, Nginx, NPM, and Authelia adapters.
 - [ ] Add all remaining application adapters and their real integration tests.

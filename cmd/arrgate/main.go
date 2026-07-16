@@ -95,7 +95,7 @@ func newRoot() *cobra.Command {
 	flags.BoolVar(&o.nonInteractive, "non-interactive", false, "do not prompt")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "plan without mutating")
 	flags.BoolVar(&o.approve, "approve", false, "acknowledge and apply reviewed changes in non-interactive mode")
-	root.AddCommand(initCmd(&o), discoverCmd(&o), importCmd(&o), planCmd(&o), applyCmd(&o), statusCmd(&o), doctorCmd(&o), verifyCmd(&o), applicationsCmd(&o), policiesCmd(&o), logsCmd(&o), eventsCmd(&o), backupCmd(&o), rollbackCmd(&o), recoveryCmd(&o), secretsCmd(&o), rotateCmd(&o), exportCmd(&o), versionCmd())
+	root.AddCommand(initCmd(&o), discoverCmd(&o), importCmd(&o), planCmd(&o), preflightCmd(&o), applyCmd(&o), statusCmd(&o), doctorCmd(&o), verifyCmd(&o), applicationsCmd(&o), policiesCmd(&o), logsCmd(&o), eventsCmd(&o), backupCmd(&o), rollbackCmd(&o), recoveryCmd(&o), secretsCmd(&o), rotateCmd(&o), exportCmd(&o), versionCmd())
 	for _, name := range []string{"repair", "restore", "uninstall", "update"} {
 		root.AddCommand(unsupportedCmd(name))
 	}
@@ -186,6 +186,23 @@ func planCmd(o *options) *cobra.Command {
 		return emit(o, p)
 	}}
 }
+func preflightCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "preflight", Short: "prove configuration and backend isolation are safe for apply", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		checks, err := externalAuthPreflight(cmd, c)
+		if err != nil {
+			checks = append(checks, validation.CheckResult{Name: "external authentication isolation", Status: "failed", Severity: "critical", Detail: err.Error(), Remediation: "configure proxy.compose_file or make the Docker Engine API available for isolation verification"})
+		}
+		checks = append([]validation.CheckResult{{Name: "configuration validation", Status: "passed", Severity: "info", Detail: "configuration parsed successfully"}}, checks...)
+		if emitErr := emit(o, checks); emitErr != nil {
+			return emitErr
+		}
+		return err
+	}}
+}
 func applyCmd(o *options) *cobra.Command {
 	return &cobra.Command{Use: "apply", Short: "apply validated, managed proxy artifacts", RunE: func(cmd *cobra.Command, args []string) error {
 		c, err := loadConfig(o.configPath)
@@ -218,6 +235,9 @@ func applyCmd(o *options) *cobra.Command {
 		}
 		if c.Proxy.Provider != "caddy" && c.Proxy.Provider != "traefik" {
 			return fmt.Errorf("live apply for proxy %q is not implemented; use plan and a tested adapter", c.Proxy.Provider)
+		}
+		if _, err := externalAuthPreflight(cmd, c); err != nil {
+			return err
 		}
 		if change != nil {
 			if err := compose.ValidateBytes(cmd.Context(), compose.ExecRunner{}, change.directory, change.contents); err != nil {
@@ -301,6 +321,35 @@ func applyCmd(o *options) *cobra.Command {
 		}
 		return emit(o, map[string]any{"transaction": tx.Journal.ID, "status": "committed", "files": files, "authentik_resources_created": len(created), "compose": composeResult(change), "warning": "Caddy must import the managed artifact. When Compose is configured, only the changed proxy and application services are recreated."})
 	}}
+}
+func externalAuthPreflight(cmd *cobra.Command, c config.Config) ([]validation.CheckResult, error) {
+	hasExternalAuth := false
+	for _, application := range c.Applications {
+		hasExternalAuth = hasExternalAuth || (application.Enabled && application.Strategy == "external_auth")
+	}
+	if !hasExternalAuth {
+		return []validation.CheckResult{{Name: "external authentication isolation", Status: "passed", Severity: "info", Detail: "no enabled application uses external_auth"}}, nil
+	}
+	if c.Proxy.ComposeFile != "" {
+		return []validation.CheckResult{{Name: "external authentication isolation", Status: "passed", Severity: "info", Detail: "transactional Compose mutation will remove protected published ports before reconciliation"}}, nil
+	}
+	report, err := discovery.Scan(cmd.Context())
+	if err != nil {
+		return nil, fmt.Errorf("cannot verify external-auth backend isolation: %w", err)
+	}
+	plan := networking.PlanIsolation(c, report)
+	checks := make([]validation.CheckResult, 0, len(plan.Applications))
+	for _, application := range plan.Applications {
+		if application.SafeForExternalAuth {
+			checks = append(checks, validation.CheckResult{Name: application.ID + " backend isolation", Status: "passed", Severity: "info", Detail: application.Action})
+			continue
+		}
+		checks = append(checks, validation.CheckResult{Name: application.ID + " backend isolation", Status: "failed", Severity: "critical", Detail: application.Action, Remediation: "remove published backend ports with proxy.compose_file or your reviewed Compose stack"})
+	}
+	if len(plan.Blocking) > 0 {
+		return checks, fmt.Errorf("external authentication is blocked: %s", strings.Join(plan.Blocking, "; "))
+	}
+	return checks, nil
 }
 
 func composeCandidate(c config.Config, configPath string) (*composeChange, error) {
