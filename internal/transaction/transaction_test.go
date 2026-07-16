@@ -53,3 +53,17 @@ func TestRecordReconciliationPersistsWithJournal(t *testing.T) {
 		t.Fatalf("unexpected reconciliations: %#v", journal.Reconciliations)
 	}
 }
+
+func TestListReturnsPersistedJournals(t *testing.T) {
+	s, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin(s); err != nil {
+		t.Fatal(err)
+	}
+	journals, err := List(s)
+	if err != nil || len(journals) != 1 {
+		t.Fatalf("list = %#v, %v", journals, err)
+	}
+}

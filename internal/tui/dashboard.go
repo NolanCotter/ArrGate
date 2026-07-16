@@ -27,7 +27,13 @@ func (m Dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 func (m Dashboard) View() string {
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("ArrGate — Authentication Security")
-	lines := []string{title, "", fmt.Sprintf("Docker: %t   Protected applications discovered: %d", m.report.DockerReady, len(m.report.Applications)), ""}
+	published := 0
+	for _, application := range m.report.Applications {
+		if application.Published {
+			published++
+		}
+	}
+	lines := []string{title, "", fmt.Sprintf("Docker: %t   Protected applications discovered: %d   Published-backend risks: %d", m.report.DockerReady, len(m.report.Applications), published), ""}
 	for _, a := range m.report.Applications {
 		status := "private candidate"
 		if a.Published {

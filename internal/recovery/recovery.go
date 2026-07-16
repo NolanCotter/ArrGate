@@ -50,6 +50,25 @@ func Status(s state.Store) (Lease, error) {
 	return l, nil
 }
 func Disable(s state.Store) error { return write(s, Lease{}) }
+
+// Extend renews an active recovery lease without minting a second token.
+func Extend(s state.Store, duration time.Duration) (Lease, error) {
+	if duration <= 0 {
+		return Lease{}, fmt.Errorf("recovery duration must be positive")
+	}
+	lease, err := Status(s)
+	if err != nil {
+		return Lease{}, err
+	}
+	if !lease.Enabled {
+		return Lease{}, fmt.Errorf("recovery access is not enabled")
+	}
+	lease.ExpiresAt = time.Now().UTC().Add(duration)
+	if err := write(s, lease); err != nil {
+		return Lease{}, err
+	}
+	return lease, nil
+}
 func write(s state.Store, l Lease) error {
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {

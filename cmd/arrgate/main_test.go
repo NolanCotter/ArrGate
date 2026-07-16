@@ -101,3 +101,29 @@ func TestPreflightWithoutExternalAuthDoesNotRequireDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfigValidateAndTransactionListCommands(t *testing.T) {
+	dir := t.TempDir()
+	c := config.Default()
+	c.Identity.Provider = "oidcproxy"
+	c.Identity.BaseURL = "https://auth.example.test"
+	b, err := c.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "arrgate.yaml")
+	if err := os.WriteFile(configPath, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(dir, "state")
+	root := newRoot()
+	root.SetArgs([]string{"--config", configPath, "--state-dir", stateDir, "config", "validate", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	root = newRoot()
+	root.SetArgs([]string{"--state-dir", stateDir, "transactions", "list", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+}

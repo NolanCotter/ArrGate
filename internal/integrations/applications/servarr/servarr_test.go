@@ -42,3 +42,11 @@ func TestCheckReadyUsesNativeAPIKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSupportsIncludesLidarrAndReadarr(t *testing.T) {
+	for _, id := range []string{"lidarr", "readarr"} {
+		if !Supports(id) {
+			t.Fatalf("%s should use the shared Servarr adapter", id)
+		}
+	}
+}

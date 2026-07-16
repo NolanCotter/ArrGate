@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/arrgate/arrgate/internal/state"
@@ -131,6 +133,27 @@ func ReadJournal(store state.Store, id string) (Journal, error) {
 		return Journal{}, err
 	}
 	return j, nil
+}
+
+// List returns all journals newest first for operator inspection.
+func List(store state.Store) ([]Journal, error) {
+	entries, err := os.ReadDir(store.Path("transactions"))
+	if err != nil {
+		return nil, err
+	}
+	journals := make([]Journal, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		journal, err := ReadJournal(store, strings.TrimSuffix(entry.Name(), ".json"))
+		if err != nil {
+			return nil, fmt.Errorf("read transaction journal %s: %w", entry.Name(), err)
+		}
+		journals = append(journals, journal)
+	}
+	sort.Slice(journals, func(i, j int) bool { return journals[i].CreatedAt.After(journals[j].CreatedAt) })
+	return journals, nil
 }
 func (t *Transaction) save() error {
 	b, err := json.MarshalIndent(t.Journal, "", "  ")

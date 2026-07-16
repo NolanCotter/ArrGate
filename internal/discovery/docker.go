@@ -28,7 +28,7 @@ type Report struct {
 }
 
 var imageMatchers = map[string][]string{
-	"sonarr": {"sonarr"}, "radarr": {"radarr"}, "prowlarr": {"prowlarr"}, "lidarr": {"lidarr"}, "bazarr": {"bazarr"}, "seerr": {"seerr", "overseerr"}, "qbittorrent": {"qbittorrent"}, "sabnzbd": {"sabnzbd"}, "jellyfin": {"jellyfin"}, "plex": {"plex"}, "emby": {"emby"}, "audiobookshelf": {"audiobookshelf"},
+	"sonarr": {"sonarr"}, "radarr": {"radarr"}, "prowlarr": {"prowlarr"}, "lidarr": {"lidarr"}, "readarr": {"readarr"}, "bazarr": {"bazarr"}, "seerr": {"seerr", "overseerr"}, "qbittorrent": {"qbittorrent"}, "sabnzbd": {"sabnzbd"}, "jellyfin": {"jellyfin"}, "plex": {"plex"}, "emby": {"emby"}, "audiobookshelf": {"audiobookshelf"},
 }
 
 func Scan(ctx context.Context) (Report, error) {

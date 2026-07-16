@@ -31,3 +31,13 @@ func TestParseDuration(t *testing.T) {
 		t.Fatalf("parse: %v, %#v", err, c)
 	}
 }
+
+func TestValidateRejectsUnknownSecurityEnums(t *testing.T) {
+	c := Default()
+	c.Identity.BaseURL = "https://auth.example.test"
+	c.Policies["admins"] = Policy{Authentication: "magic"}
+	c.Applications["sonarr"] = Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", Strategy: "bad", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected strategy or policy validation failure")
+	}
+}

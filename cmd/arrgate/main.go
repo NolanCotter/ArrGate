@@ -95,7 +95,7 @@ func newRoot() *cobra.Command {
 	flags.BoolVar(&o.nonInteractive, "non-interactive", false, "do not prompt")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "plan without mutating")
 	flags.BoolVar(&o.approve, "approve", false, "acknowledge and apply reviewed changes in non-interactive mode")
-	root.AddCommand(initCmd(&o), discoverCmd(&o), importCmd(&o), planCmd(&o), preflightCmd(&o), applyCmd(&o), statusCmd(&o), doctorCmd(&o), verifyCmd(&o), applicationsCmd(&o), policiesCmd(&o), logsCmd(&o), eventsCmd(&o), backupCmd(&o), rollbackCmd(&o), recoveryCmd(&o), secretsCmd(&o), rotateCmd(&o), exportCmd(&o), versionCmd())
+	root.AddCommand(initCmd(&o), configCmd(&o), discoverCmd(&o), importCmd(&o), planCmd(&o), preflightCmd(&o), applyCmd(&o), statusCmd(&o), doctorCmd(&o), verifyCmd(&o), applicationsCmd(&o), policiesCmd(&o), logsCmd(&o), eventsCmd(&o), backupCmd(&o), transactionsCmd(&o), rollbackCmd(&o), recoveryCmd(&o), secretsCmd(&o), rotateCmd(&o), exportCmd(&o), versionCmd())
 	for _, name := range []string{"repair", "restore", "uninstall", "update"} {
 		root.AddCommand(unsupportedCmd(name))
 	}
@@ -115,6 +115,35 @@ func initCmd(o *options) *cobra.Command {
 		}
 		return emit(o, map[string]string{"created": o.configPath})
 	}}
+}
+func configCmd(o *options) *cobra.Command {
+	cmd := &cobra.Command{Use: "config", Short: "inspect and validate ArrGate configuration"}
+	cmd.AddCommand(&cobra.Command{Use: "validate", Short: "validate configuration and generate its managed proxy artifact", RunE: func(cmd *cobra.Command, _ []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		name, _, err := proxy.Generated(c)
+		if err != nil {
+			return err
+		}
+		return emit(o, validation.CheckResult{Name: "configuration", Status: "passed", Severity: "info", Detail: "configuration and managed proxy artifact are valid", Remediation: "", Target: filepath.Join(c.Proxy.ManagedDir, name)})
+	}}, &cobra.Command{Use: "render", Short: "render the normalized configuration without loading secret values", RunE: func(cmd *cobra.Command, _ []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		if o.json {
+			return emit(o, c)
+		}
+		b, err := c.Marshal()
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(b)
+		return err
+	}})
+	return cmd
 }
 func discoverCmd(o *options) *cobra.Command {
 	return &cobra.Command{Use: "discover", Short: "discover Docker media applications", RunE: func(cmd *cobra.Command, args []string) error {
@@ -708,6 +737,38 @@ func backupCmd(o *options) *cobra.Command {
 	cmd.Flags().StringVar(&verify, "verify", "", "verify an existing archive")
 	return cmd
 }
+func transactionsCmd(o *options) *cobra.Command {
+	cmd := &cobra.Command{Use: "transactions", Short: "inspect transaction history and rollback metadata"}
+	cmd.AddCommand(&cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, _ []string) error {
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		journals, err := transaction.List(s)
+		if err != nil {
+			return err
+		}
+		return emit(o, journals)
+	}})
+	var id string
+	show := &cobra.Command{Use: "show", RunE: func(cmd *cobra.Command, _ []string) error {
+		if id == "" {
+			return errors.New("--transaction is required")
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		journal, err := transaction.ReadJournal(s, id)
+		if err != nil {
+			return err
+		}
+		return emit(o, journal)
+	}}
+	show.Flags().StringVar(&id, "transaction", "", "transaction ID")
+	cmd.AddCommand(show)
+	return cmd
+}
 func exportCmd(o *options) *cobra.Command {
 	cmd := &cobra.Command{Use: "export", Short: "create redacted diagnostic exports"}
 	var output string
@@ -849,7 +910,26 @@ func recoveryCmd(o *options) *cobra.Command {
 		return emit(o, map[string]any{"enabled": l.Enabled, "expires_at": l.ExpiresAt, "allowed_networks": l.AllowedNetworks, "credential": "revealed once: " + l.Token})
 	}}
 	enable.Flags().DurationVar(&duration, "duration", 0, "recovery duration")
-	cmd.AddCommand(enable, &cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, args []string) error {
+	extend := &cobra.Command{Use: "extend", Short: "renew an active recovery lease without changing its token", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		if duration == 0 {
+			duration = time.Duration(c.Recovery.DefaultDuration)
+		}
+		lease, err := recovery.Extend(s, duration)
+		if err != nil {
+			return err
+		}
+		return emit(o, map[string]any{"enabled": lease.Enabled, "expires_at": lease.ExpiresAt, "allowed_networks": lease.AllowedNetworks})
+	}}
+	extend.Flags().DurationVar(&duration, "duration", 0, "new recovery duration from now")
+	cmd.AddCommand(enable, extend, &cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, args []string) error {
 		s, err := state.Open(o.stateDir)
 		if err != nil {
 			return err

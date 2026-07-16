@@ -164,6 +164,12 @@ func (c Config) Validate() error {
 		if a.API.Exposure == "" {
 			return fmt.Errorf("applications.%s.api.exposure: required", id)
 		}
+		if a.API.Exposure != "internal" && a.API.Exposure != "native_auth" && a.API.Exposure != "public" {
+			return fmt.Errorf("applications.%s.api.exposure: must be internal, native_auth, or public", id)
+		}
+		if a.Strategy != "" && a.Strategy != "external_auth" && a.Strategy != "forward_auth_plus_native" && a.Strategy != "native_auth" {
+			return fmt.Errorf("applications.%s.strategy: unsupported strategy %q", id, a.Strategy)
+		}
 		if a.Strategy == "external_auth" && a.API.Exposure != "internal" {
 			return fmt.Errorf("applications.%s.api.exposure: external_auth requires internal API exposure", id)
 		}
@@ -180,6 +186,11 @@ func (c Config) Validate() error {
 			if _, err := validURL(a.API.URL); err != nil {
 				return fmt.Errorf("applications.%s.api.url: %w", id, err)
 			}
+		}
+	}
+	for id, policy := range c.Policies {
+		if policy.Authentication != "" && policy.Authentication != "none" && policy.Authentication != "password" && policy.Authentication != "two_factor" {
+			return fmt.Errorf("policies.%s.authentication: must be none, password, or two_factor", id)
 		}
 	}
 	return nil

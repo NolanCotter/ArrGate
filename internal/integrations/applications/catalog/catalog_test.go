@@ -10,3 +10,12 @@ func TestMediaServersDoNotRecommendGenericForwardAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestGetSupportsAdditionalServarrApps(t *testing.T) {
+	for _, id := range []string{"lidarr", "readarr"} {
+		profile, err := Get(id)
+		if err != nil || !profile.Capabilities.SupportsExternalAuth {
+			t.Fatalf("profile %s = %#v, %v", id, profile, err)
+		}
+	}
+}

@@ -9,12 +9,15 @@ ArrGate is a Go terminal application for discovering Docker media stacks and saf
 ```bash
 go build ./cmd/arrgate
 arrgate init --config arrgate.yaml
+arrgate config validate --config arrgate.yaml
+arrgate config render --config arrgate.yaml
 arrgate discover --config arrgate.yaml
 arrgate import --output arrgate.import.yaml
 arrgate plan --config arrgate.yaml
 arrgate preflight --config arrgate.yaml
 arrgate apply --config arrgate.yaml --dry-run
 arrgate verify --config arrgate.yaml
+arrgate transactions list
 ```
 
 For the complete Compose mutation path, start with
@@ -46,6 +49,7 @@ arrgate doctor --config arrgate.yaml
 arrgate backup ./Caddyfile ./arrgate.yaml
 arrgate export support-bundle --config arrgate.yaml
 arrgate recovery enable --duration 15m
+arrgate recovery extend --duration 15m
 ```
 
 For live Authentik application management, configure the token reference plus the three existing flow UUIDs. ArrGate creates only deterministic `arrgate-<installation>-<application>` provider/application pairs and refuses to overwrite a resource that points at a different endpoint:

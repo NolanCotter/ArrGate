@@ -22,7 +22,7 @@ type Update struct {
 
 func Supports(id string) bool {
 	switch id {
-	case "sonarr", "radarr", "prowlarr":
+	case "sonarr", "radarr", "prowlarr", "lidarr", "readarr":
 		return true
 	default:
 		return false
