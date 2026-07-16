@@ -1,0 +1,879 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/arrgate/arrgate/internal/app"
+	"github.com/arrgate/arrgate/internal/audit"
+	"github.com/arrgate/arrgate/internal/backup"
+	"github.com/arrgate/arrgate/internal/compose"
+	"github.com/arrgate/arrgate/internal/config"
+	"github.com/arrgate/arrgate/internal/discovery"
+	"github.com/arrgate/arrgate/internal/integrations/applications/catalog"
+	"github.com/arrgate/arrgate/internal/integrations/applications/servarr"
+	"github.com/arrgate/arrgate/internal/integrations/identity/authentik"
+	"github.com/arrgate/arrgate/internal/networking"
+	"github.com/arrgate/arrgate/internal/proxy"
+	"github.com/arrgate/arrgate/internal/recovery"
+	"github.com/arrgate/arrgate/internal/secrets"
+	"github.com/arrgate/arrgate/internal/state"
+	"github.com/arrgate/arrgate/internal/support"
+	"github.com/arrgate/arrgate/internal/transaction"
+	"github.com/arrgate/arrgate/internal/tui"
+	"github.com/arrgate/arrgate/internal/validation"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+)
+
+type options struct {
+	configPath, stateDir                                    string
+	json, noColor, verbose, nonInteractive, dryRun, approve bool
+}
+
+type composeChange struct {
+	path, directory string
+	contents        []byte
+	result          compose.Result
+}
+
+type servarrChange struct {
+	id      string
+	path    string
+	content []byte
+}
+
+func main() {
+	root := newRoot()
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "arrgate:", err)
+		os.Exit(1)
+	}
+}
+func newRoot() *cobra.Command {
+	var o options
+	root := &cobra.Command{Use: "arrgate", Short: "SSO deployment and security manager for self-hosted media stacks", SilenceUsage: true, RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := discovery.Scan(cmd.Context())
+		if err != nil {
+			return err
+		}
+		_, err = tea.NewProgram(tui.NewDashboard(r)).Run()
+		return err
+	}}
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if cmd.Name() == "version" {
+			return nil
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		logger, closeLog, err := audit.Logger(s, o.verbose)
+		if err != nil {
+			return err
+		}
+		defer closeLog()
+		logger.Info("command started", "command", cmd.CommandPath(), "non_interactive", o.nonInteractive, "dry_run", o.dryRun)
+		return nil
+	}
+	flags := root.PersistentFlags()
+	flags.StringVar(&o.configPath, "config", "arrgate.yaml", "configuration file")
+	flags.StringVar(&o.stateDir, "state-dir", ".arrgate", "state directory")
+	flags.BoolVar(&o.json, "json", false, "emit JSON")
+	flags.BoolVar(&o.noColor, "no-color", false, "disable colour")
+	flags.BoolVar(&o.verbose, "verbose", false, "verbose logs")
+	flags.BoolVar(&o.nonInteractive, "non-interactive", false, "do not prompt")
+	flags.BoolVar(&o.dryRun, "dry-run", false, "plan without mutating")
+	flags.BoolVar(&o.approve, "approve", false, "acknowledge and apply reviewed changes in non-interactive mode")
+	root.AddCommand(initCmd(&o), discoverCmd(&o), importCmd(&o), planCmd(&o), applyCmd(&o), statusCmd(&o), doctorCmd(&o), verifyCmd(&o), applicationsCmd(&o), policiesCmd(&o), logsCmd(&o), eventsCmd(&o), backupCmd(&o), rollbackCmd(&o), recoveryCmd(&o), secretsCmd(&o), rotateCmd(&o), exportCmd(&o), versionCmd())
+	for _, name := range []string{"repair", "restore", "uninstall", "update"} {
+		root.AddCommand(unsupportedCmd(name))
+	}
+	return root
+}
+func initCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "init", Short: "write a validated starter configuration", RunE: func(cmd *cobra.Command, args []string) error {
+		if _, err := os.Stat(o.configPath); err == nil {
+			return fmt.Errorf("%s already exists", o.configPath)
+		}
+		b, err := config.Default().Marshal()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(o.configPath, b, 0600); err != nil {
+			return err
+		}
+		return emit(o, map[string]string{"created": o.configPath})
+	}}
+}
+func discoverCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "discover", Short: "discover Docker media applications", RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := discovery.Scan(cmd.Context())
+		if err != nil {
+			return err
+		}
+		return emit(o, r)
+	}}
+}
+func importCmd(o *options) *cobra.Command {
+	var output string
+	cmd := &cobra.Command{Use: "import", Short: "create a disabled draft configuration from discovered Docker applications", RunE: func(cmd *cobra.Command, args []string) error {
+		if _, err := os.Stat(output); err == nil {
+			return fmt.Errorf("%s already exists", output)
+		}
+		r, err := discovery.Scan(cmd.Context())
+		if err != nil {
+			return err
+		}
+		c := config.Default()
+		c.Policies["media_admins"] = config.Policy{Authentication: "two_factor"}
+		for _, found := range r.Applications {
+			port, ok := importedPort(found.Ports)
+			if !ok {
+				continue
+			}
+			c.Applications[found.ID] = config.Application{Enabled: false, Hostname: found.ID + ".example.invalid", Upstream: "http://" + found.Name + ":" + port, Policy: "media_admins", Strategy: "forward_auth_plus_native", ComposeService: found.Name, ConfigPath: found.ConfigPath, API: config.API{Exposure: "internal"}}
+		}
+		b, err := c.Marshal()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(output, b, 0600); err != nil {
+			return err
+		}
+		return emit(o, map[string]any{"created": output, "applications": len(c.Applications), "warning": "All imported applications are disabled. Set a real domain and identity URL, then review and enable each application explicitly."})
+	}}
+	cmd.Flags().StringVar(&output, "output", "arrgate.import.yaml", "new draft configuration path")
+	return cmd
+}
+func importedPort(ports []string) (string, bool) {
+	for _, raw := range ports {
+		candidate := raw
+		if i := strings.LastIndex(candidate, "->"); i >= 0 {
+			candidate = candidate[i+2:]
+		}
+		if _, err := strconv.ParseUint(candidate, 10, 16); err == nil {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+func planCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "plan", Short: "validate configuration and show managed changes", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		p, err := makePlan(c)
+		if err != nil {
+			return err
+		}
+		if report, scanErr := discovery.Scan(cmd.Context()); scanErr == nil {
+			p["network_isolation"] = networking.PlanIsolation(c, report)
+		} else {
+			p["network_isolation"] = map[string]string{"status": "not assessed", "reason": scanErr.Error()}
+		}
+		return emit(o, p)
+	}}
+}
+func applyCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "apply", Short: "apply validated, managed proxy artifacts", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		if o.nonInteractive && !o.approve {
+			return errors.New("--non-interactive requires --approve for a live apply")
+		}
+		p, err := makePlan(c)
+		if err != nil {
+			return err
+		}
+		change, err := composeCandidate(c, o.configPath)
+		if err != nil {
+			return err
+		}
+		if change != nil {
+			p["compose"] = change.result
+		}
+		servarr, err := servarrCandidates(c, o.configPath)
+		if err != nil {
+			return err
+		}
+		if len(servarr) > 0 {
+			p["servarr"] = servarrPlan(servarr)
+		}
+		if o.dryRun {
+			return emit(o, p)
+		}
+		if c.Proxy.Provider != "caddy" && c.Proxy.Provider != "traefik" {
+			return fmt.Errorf("live apply for proxy %q is not implemented; use plan and a tested adapter", c.Proxy.Provider)
+		}
+		if change != nil {
+			if err := compose.ValidateBytes(cmd.Context(), compose.ExecRunner{}, change.directory, change.contents); err != nil {
+				return err
+			}
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		tx, err := transaction.Begin(s)
+		if err != nil {
+			return err
+		}
+		fileName, snippet, err := proxy.Generated(c)
+		if err != nil {
+			_ = tx.Fail(err)
+			return err
+		}
+		target := filepath.Join(c.Proxy.ManagedDir, fileName)
+		if err = tx.ReplaceFile(target, snippet, 0640); err != nil {
+			_ = tx.Fail(err)
+			return err
+		}
+		if change != nil {
+			if err = tx.ReplaceFile(change.path, change.contents, composeFileMode(change.path)); err != nil {
+				_ = tx.Fail(err)
+				return err
+			}
+		}
+		for _, update := range servarr {
+			if err = tx.ReplaceFile(update.path, update.content, composeFileMode(update.path)); err != nil {
+				_ = tx.Fail(err)
+				return err
+			}
+		}
+		if change != nil && c.Proxy.Provider == "caddy" {
+			if err = compose.ValidateCaddy(cmd.Context(), compose.ExecRunner{}, change.directory, change.path, c.Proxy.ComposeService, c.Proxy.CaddyContainerConfig); err != nil {
+				rollbackFailedApply(cmd, tx, change, c, o.configPath)
+				return err
+			}
+		}
+		if err = reloadCaddy(cmd, c, o.configPath); err != nil {
+			rollbackFailedApply(cmd, tx, change, c, o.configPath)
+			return err
+		}
+		created, err := applyAuthentik(cmd, c, tx)
+		if err != nil {
+			cleanupAuthentik(cmd, c, created)
+			rollbackFailedApply(cmd, tx, change, c, o.configPath)
+			return err
+		}
+		if change != nil {
+			if err = compose.Reconcile(cmd.Context(), compose.ExecRunner{}, change.directory, change.path, change.result.ChangedServices); err != nil {
+				cleanupAuthentik(cmd, c, created)
+				rollbackFailedApply(cmd, tx, change, c, o.configPath)
+				return err
+			}
+		}
+		if err := verifyServarrReadiness(cmd, c); err != nil {
+			cleanupAuthentik(cmd, c, created)
+			rollbackFailedApply(cmd, tx, change, c, o.configPath)
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			cleanupAuthentik(cmd, c, created)
+			rollbackFailedApply(cmd, tx, change, c, o.configPath)
+			return err
+		}
+		files := []string{target}
+		if change != nil {
+			files = append(files, change.path)
+		}
+		for _, update := range servarr {
+			files = append(files, update.path)
+		}
+		return emit(o, map[string]any{"transaction": tx.Journal.ID, "status": "committed", "files": files, "authentik_resources_created": len(created), "compose": composeResult(change), "warning": "Caddy must import the managed artifact. When Compose is configured, only the changed proxy and application services are recreated."})
+	}}
+}
+
+func composeCandidate(c config.Config, configPath string) (*composeChange, error) {
+	if c.Proxy.ComposeFile == "" {
+		return nil, nil
+	}
+	path := c.Proxy.ComposeFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(configPath), path)
+	}
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read Docker Compose file: %w", err)
+	}
+	protected := make([]string, 0, len(c.Applications))
+	for _, application := range c.Applications {
+		if application.Enabled {
+			protected = append(protected, application.ComposeService)
+		}
+	}
+	contents, result, err := compose.Mutate(input, compose.Mutation{ProxyService: c.Proxy.ComposeService, ProtectedServices: protected, ProxyNetwork: c.Proxy.Network, BackendNetwork: c.Proxy.BackendNetwork, RemovePublishedPorts: true})
+	if err != nil {
+		return nil, err
+	}
+	return &composeChange{path: path, directory: filepath.Dir(path), contents: contents, result: result}, nil
+}
+
+func servarrCandidates(c config.Config, configPath string) ([]servarrChange, error) {
+	var changes []servarrChange
+	for id, application := range c.Applications {
+		if !application.Enabled || application.Strategy != "external_auth" || !servarr.Supports(id) || application.ConfigPath == "" {
+			continue
+		}
+		path := application.ConfigPath
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(filepath.Dir(configPath), path)
+		}
+		update, err := servarr.StageExternalAuthentication(path)
+		if err != nil {
+			return nil, fmt.Errorf("configure %s: %w", id, err)
+		}
+		changes = append(changes, servarrChange{id: id, path: path, content: update.Updated})
+	}
+	return changes, nil
+}
+
+func servarrPlan(changes []servarrChange) []map[string]string {
+	plan := make([]map[string]string, 0, len(changes))
+	for _, change := range changes {
+		plan = append(plan, map[string]string{"application": change.id, "config": change.path, "authentication_method": "External"})
+	}
+	return plan
+}
+
+func verifyServarrReadiness(cmd *cobra.Command, c config.Config) error {
+	for id, application := range c.Applications {
+		if !application.Enabled || application.API.URL == "" || !servarr.Supports(id) {
+			continue
+		}
+		key, err := secrets.Get(application.API.KeySecretRef)
+		if err != nil {
+			return fmt.Errorf("load %s API key: %w", id, err)
+		}
+		if err := servarr.CheckReady(cmd.Context(), nil, application.API.URL, key); err != nil {
+			return fmt.Errorf("verify %s readiness: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func composeFileMode(path string) os.FileMode {
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() == 0 {
+		return 0640
+	}
+	return info.Mode().Perm()
+}
+
+func rollbackFailedApply(cmd *cobra.Command, tx *transaction.Transaction, change *composeChange, c config.Config, configPath string) {
+	_ = tx.Fail(errors.New("apply failed; restoring managed files"))
+	_ = reloadCaddy(cmd, c, configPath)
+	if change != nil {
+		_ = compose.Reconcile(cmd.Context(), compose.ExecRunner{}, change.directory, change.path, change.result.ChangedServices)
+	}
+}
+
+func reloadCaddy(cmd *cobra.Command, c config.Config, configPath string) error {
+	if c.Proxy.Provider != "caddy" || c.Proxy.CaddyConfig == "" {
+		return nil
+	}
+	path := c.Proxy.CaddyConfig
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(configPath), path)
+	}
+	binary := c.Proxy.CaddyBinary
+	if binary == "" {
+		binary = "caddy"
+	}
+	return proxy.ValidateAndReload(cmd.Context(), proxy.ExecRunner{}, binary, path)
+}
+
+func composeResult(change *composeChange) any {
+	if change == nil {
+		return nil
+	}
+	return change.result
+}
+func applyAuthentik(cmd *cobra.Command, c config.Config, tx *transaction.Transaction) ([]authentik.ManagedResources, error) {
+	if c.Identity.Provider != "authentik" {
+		return nil, nil
+	}
+	hasEnabled := false
+	for _, a := range c.Applications {
+		hasEnabled = hasEnabled || a.Enabled
+	}
+	if !hasEnabled {
+		return nil, nil
+	}
+	if c.Identity.TokenSecretRef == "" {
+		return nil, errors.New("identity.token_secret_ref is required to apply Authentik resources")
+	}
+	token, err := secrets.Get(c.Identity.TokenSecretRef)
+	if err != nil {
+		return nil, fmt.Errorf("load Authentik token: %w", err)
+	}
+	flows := c.Identity.Authentik
+	if flows.AuthenticationFlow == "" || flows.AuthorizationFlow == "" || flows.InvalidationFlow == "" {
+		return nil, errors.New("identity.authentik authentication_flow, authorization_flow, and invalidation_flow are required")
+	}
+	client := authentik.Client{BaseURL: c.Identity.BaseURL, Token: token}
+	if err := client.Validate(cmd.Context()); err != nil {
+		return nil, err
+	}
+	var created []authentik.ManagedResources
+	for id, a := range c.Applications {
+		if !a.Enabled {
+			continue
+		}
+		slug := managedSlug(c.Installation.Name, id)
+		result, err := client.EnsureForwardAuthApplicationWithResult(cmd.Context(), authentik.ForwardAuthPlan{ProviderName: slug, ApplicationName: id, ApplicationSlug: slug, ExternalHost: c.Domains.Scheme + "://" + a.Hostname, AuthenticationFlow: flows.AuthenticationFlow, AuthorizationFlow: flows.AuthorizationFlow, InvalidationFlow: flows.InvalidationFlow})
+		if err != nil {
+			return created, err
+		}
+		if result.ProviderCreated || result.ApplicationCreated {
+			created = append(created, result)
+			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_proxy_provider", ID: fmt.Sprintf("%d", result.Provider.PK), Created: result.ProviderCreated}); err != nil {
+				return created, err
+			}
+			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_application", ID: result.ApplicationSlug, Created: result.ApplicationCreated}); err != nil {
+				return created, err
+			}
+		}
+	}
+	return created, nil
+}
+func cleanupAuthentik(cmd *cobra.Command, c config.Config, created []authentik.ManagedResources) {
+	if len(created) == 0 || c.Identity.Provider != "authentik" {
+		return
+	}
+	token, err := secrets.Get(c.Identity.TokenSecretRef)
+	if err != nil {
+		return
+	}
+	client := authentik.Client{BaseURL: c.Identity.BaseURL, Token: token}
+	for i := len(created) - 1; i >= 0; i-- {
+		_ = client.RemoveCreated(cmd.Context(), created[i])
+	}
+}
+func managedSlug(parts ...string) string {
+	var b strings.Builder
+	for _, part := range parts {
+		if b.Len() > 0 {
+			b.WriteByte('-')
+		}
+		for _, r := range strings.ToLower(part) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte('-')
+			}
+		}
+	}
+	return "arrgate-" + strings.Trim(b.String(), "-")
+}
+func statusCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "status", Short: "show local ArrGate status", RunE: func(cmd *cobra.Command, args []string) error {
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		l, err := recovery.Status(s)
+		if err != nil {
+			return err
+		}
+		return emit(o, map[string]any{"state_dir": s.Root, "recovery": l})
+	}}
+}
+func applicationsCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "applications", Short: "list configured application routes, strategies, and capability caveats", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		out := map[string]any{}
+		for id, app := range c.Applications {
+			entry := map[string]any{"configuration": app}
+			if profile, err := catalog.Get(id); err == nil {
+				entry["capability_profile"] = profile
+			}
+			out[id] = entry
+		}
+		return emit(o, out)
+	}}
+}
+func policiesCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "policies", Short: "list configured access policies", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		return emit(o, c.Policies)
+	}}
+}
+func logsCmd(o *options) *cobra.Command {
+	var lines int
+	cmd := &cobra.Command{Use: "logs", Short: "view recent redacted structured logs", RunE: func(cmd *cobra.Command, args []string) error {
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		return emit(o, tail(s.Path("logs", "arrgate.jsonl"), lines))
+	}}
+	cmd.Flags().IntVar(&lines, "lines", 100, "number of log lines")
+	return cmd
+}
+func eventsCmd(o *options) *cobra.Command {
+	cmd := logsCmd(o)
+	cmd.Use = "events"
+	cmd.Short = "view recent ArrGate audit events"
+	return cmd
+}
+func tail(path string, limit int) []string {
+	if limit < 1 {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return []string{"log unavailable: " + err.Error()}
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	return lines
+}
+func doctorCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "doctor", Short: "detect published-backend bypasses and expired recovery", RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := discovery.Scan(cmd.Context())
+		if err != nil {
+			return err
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		l, err := recovery.Status(s)
+		if err != nil {
+			return err
+		}
+		out := map[string]any{"docker": r, "recovery": l, "critical": r.Warnings}
+		if len(r.Warnings) > 0 {
+			if err := emit(o, out); err != nil {
+				return err
+			}
+			return errors.New("security warnings found")
+		}
+		return emit(o, out)
+	}}
+}
+func verifyCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "verify", Short: "run safe local configuration and bypass checks", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		_, snippet, err := proxy.Generated(c)
+		if err != nil {
+			return err
+		}
+		hasEnabledApps := false
+		for _, a := range c.Applications {
+			hasEnabledApps = hasEnabledApps || a.Enabled
+		}
+		headerSanitized := !hasEnabledApps || (c.Proxy.Provider == "caddy" && strings.Contains(string(snippet), "request_header -X-Authentik-Username")) || (c.Proxy.Provider == "traefik" && strings.Contains(string(snippet), "trustForwardHeader: false"))
+		failed := !headerSanitized
+		checks := []map[string]any{{"name": "configuration validation", "status": "passed"}, {"name": "header sanitization", "status": headerSanitized}}
+		for id, a := range c.Applications {
+			if a.Enabled {
+				internal := validation.IsInternalUpstream(a.Upstream)
+				if !internal {
+					failed = true
+				}
+				checks = append(checks, map[string]any{"name": id + " API separation", "status": internal, "detail": "API upstream must use private Docker DNS; authenticated API tests require an explicit secret reference."})
+			}
+		}
+		for _, check := range validation.VerifyBrowserRoutes(cmd.Context(), c) {
+			if check.Status == "failed" {
+				failed = true
+			}
+			checks = append(checks, map[string]any{"name": check.Name, "target": check.Target, "status": check.Status, "detail": check.Detail})
+		}
+		if err := emit(o, checks); err != nil {
+			return err
+		}
+		if failed {
+			return errors.New("verification failed")
+		}
+		return nil
+	}}
+}
+func backupCmd(o *options) *cobra.Command {
+	var verify string
+	cmd := &cobra.Command{Use: "backup [files...]", Short: "create or verify a backup archive", RunE: func(cmd *cobra.Command, args []string) error {
+		if verify != "" {
+			return backup.Verify(verify)
+		}
+		if len(args) == 0 {
+			return errors.New("provide one or more files to back up")
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		id, err := state.NewID()
+		if err != nil {
+			return err
+		}
+		m, err := backup.Create(s.Path("backups", id+".zip"), args)
+		if err != nil {
+			return err
+		}
+		return emit(o, m)
+	}}
+	cmd.Flags().StringVar(&verify, "verify", "", "verify an existing archive")
+	return cmd
+}
+func exportCmd(o *options) *cobra.Command {
+	cmd := &cobra.Command{Use: "export", Short: "create redacted diagnostic exports"}
+	var output string
+	bundle := &cobra.Command{Use: "support-bundle", Short: "create a redacted support bundle", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		r, err := discovery.Scan(cmd.Context())
+		if err != nil {
+			return err
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		if output == "" {
+			id, err := state.NewID()
+			if err != nil {
+				return err
+			}
+			output = s.Path("backups", "support-"+id+".zip")
+		}
+		contents, err := support.Create(output, c, r, s.Path("logs", "arrgate.jsonl"))
+		if err != nil {
+			return err
+		}
+		return emit(o, contents)
+	}}
+	bundle.Flags().StringVar(&output, "output", "", "destination archive (default: state backups directory)")
+	cmd.AddCommand(bundle)
+	return cmd
+}
+func rollbackCmd(o *options) *cobra.Command {
+	var id string
+	cmd := &cobra.Command{Use: "rollback", Short: "roll back a file transaction", RunE: func(cmd *cobra.Command, args []string) error {
+		if id == "" {
+			return errors.New("--transaction is required")
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		journal, err := transaction.ReadJournal(s, id)
+		if err != nil {
+			return err
+		}
+		if err := rollbackAuthentik(cmd, o.configPath, journal); err != nil {
+			return err
+		}
+		if err := transaction.RollbackJournal(s, id); err != nil {
+			return err
+		}
+		return emit(o, map[string]string{"transaction": id, "status": "rolled_back"})
+	}}
+	cmd.Flags().StringVar(&id, "transaction", "", "transaction ID")
+	return cmd
+}
+func rollbackAuthentik(cmd *cobra.Command, configPath string, journal transaction.Journal) error {
+	if len(journal.External) == 0 {
+		return nil
+	}
+	c, err := loadConfig(configPath)
+	if err != nil {
+		return fmt.Errorf("load configuration required for external rollback: %w", err)
+	}
+	if c.Identity.Provider != "authentik" {
+		return errors.New("transaction contains Authentik resources but the current configuration does not use Authentik")
+	}
+	token, err := secrets.Get(c.Identity.TokenSecretRef)
+	if err != nil {
+		return fmt.Errorf("load Authentik token for rollback: %w", err)
+	}
+	var resources []authentik.ManagedResources
+	var current authentik.ManagedResources
+	for _, action := range journal.External {
+		switch action.Kind {
+		case "authentik_proxy_provider":
+			id, err := strconv.Atoi(action.ID)
+			if err != nil {
+				return fmt.Errorf("invalid Authentik provider ID in journal: %w", err)
+			}
+			current = authentik.ManagedResources{Provider: authentik.ProxyProvider{PK: id}, ProviderCreated: action.Created}
+		case "authentik_application":
+			current.ApplicationSlug, current.ApplicationCreated = action.ID, action.Created
+			resources = append(resources, current)
+			current = authentik.ManagedResources{}
+		}
+	}
+	if current.Provider.PK != 0 {
+		return errors.New("incomplete Authentik transaction journal")
+	}
+	client := authentik.Client{BaseURL: c.Identity.BaseURL, Token: token}
+	for i := len(resources) - 1; i >= 0; i-- {
+		if err := client.RemoveCreated(cmd.Context(), resources[i]); err != nil {
+			return fmt.Errorf("rollback Authentik resource %s: %w", resources[i].ApplicationSlug, err)
+		}
+	}
+	return nil
+}
+func recoveryCmd(o *options) *cobra.Command {
+	var duration time.Duration
+	cmd := &cobra.Command{Use: "recovery", Short: "manage time-limited local recovery access"}
+	enable := &cobra.Command{Use: "enable", RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := loadConfig(o.configPath)
+		if err != nil {
+			return err
+		}
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		if duration == 0 {
+			duration = time.Duration(c.Recovery.DefaultDuration)
+		}
+		l, err := recovery.Enable(s, duration, c.Recovery.AllowedNetworks)
+		if err != nil {
+			return err
+		}
+		return emit(o, map[string]any{"enabled": l.Enabled, "expires_at": l.ExpiresAt, "allowed_networks": l.AllowedNetworks, "credential": "revealed once: " + l.Token})
+	}}
+	enable.Flags().DurationVar(&duration, "duration", 0, "recovery duration")
+	cmd.AddCommand(enable, &cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, args []string) error {
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		l, err := recovery.Status(s)
+		if err != nil {
+			return err
+		}
+		return emit(o, l)
+	}}, &cobra.Command{Use: "disable", RunE: func(cmd *cobra.Command, args []string) error {
+		s, err := state.Open(o.stateDir)
+		if err != nil {
+			return err
+		}
+		return recovery.Disable(s)
+	}})
+	return cmd
+}
+func secretsCmd(o *options) *cobra.Command {
+	cmd := &cobra.Command{Use: "secrets", Short: "store and inspect OS-keyring secret references"}
+	var stdin bool
+	set := &cobra.Command{Use: "set NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if !stdin {
+			return errors.New("pass --stdin to avoid exposing a secret in command history")
+		}
+		value, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+		if err != nil && len(value) == 0 {
+			return err
+		}
+		if err := secrets.Set(args[0], strings.TrimSpace(value)); err != nil {
+			return err
+		}
+		return emit(o, map[string]string{"reference": "keyring:arrgate/" + args[0], "status": "stored"})
+	}}
+	set.Flags().BoolVar(&stdin, "stdin", false, "read the secret from standard input")
+	var reveal bool
+	get := &cobra.Command{Use: "get REF", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		value, err := secrets.Get(args[0])
+		if err != nil {
+			return err
+		}
+		if reveal {
+			return emit(o, map[string]string{"value": value})
+		}
+		return emit(o, map[string]string{"value": secrets.Redact(value), "hint": "use --reveal only after confirming the terminal is private"})
+	}}
+	get.Flags().BoolVar(&reveal, "reveal", false, "print the full secret")
+	cmd.AddCommand(set, get)
+	return cmd
+}
+func rotateCmd(o *options) *cobra.Command {
+	return &cobra.Command{Use: "rotate NAME", Args: cobra.ExactArgs(1), Short: "replace a keyring secret with a cryptographically random value", RunE: func(cmd *cobra.Command, args []string) error {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		if err := secrets.Set(args[0], hex.EncodeToString(b)); err != nil {
+			return err
+		}
+		return emit(o, map[string]string{"reference": "keyring:arrgate/" + args[0], "status": "rotated"})
+	}}
+}
+func versionCmd() *cobra.Command {
+	return &cobra.Command{Use: "version", Short: "print version", Run: func(cmd *cobra.Command, args []string) { fmt.Fprintln(cmd.OutOrStdout(), app.Version) }}
+}
+func unsupportedCmd(name string) *cobra.Command {
+	return &cobra.Command{Use: name, Short: "reserved command", RunE: func(cmd *cobra.Command, args []string) error {
+		return fmt.Errorf("%s is not implemented in this release; ArrGate will not emulate a security operation", name)
+	}}
+}
+
+func loadConfig(path string) (config.Config, error) {
+	v := viper.New()
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil {
+		return config.Config{}, err
+	}
+	b, err := os.ReadFile(v.ConfigFileUsed())
+	if err != nil {
+		return config.Config{}, err
+	}
+	return config.Parse(b)
+}
+func makePlan(c config.Config) (map[string]any, error) {
+	name, s, err := proxy.Generated(c)
+	if err != nil {
+		return nil, err
+	}
+	warnings := []string{"Caddy must import the managed artifact before a route is protected."}
+	if c.Proxy.ComposeFile == "" {
+		warnings = append(warnings, "No Compose file is configured, so backend ports and application authentication will not be changed automatically.")
+	} else {
+		warnings = append(warnings, "Live apply validates the candidate Compose file and Caddy service before recreating only affected services.")
+	}
+	return map[string]any{"provider": c.Proxy.Provider, "managed_file": filepath.Join(c.Proxy.ManagedDir, name), "content": string(s), "warnings": warnings}, nil
+}
+func emit(o *options, v any) error {
+	if o.json {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
