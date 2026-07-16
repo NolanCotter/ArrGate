@@ -1,0 +1,7 @@
+arrgate
+dist/
+coverage.out
+.arrgate/
+*.log
+*.secret
+*.key

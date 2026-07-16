@@ -1,0 +1,5 @@
+{
+  auto_https off
+}
+
+import /etc/caddy/arrgate/arrgate.caddy

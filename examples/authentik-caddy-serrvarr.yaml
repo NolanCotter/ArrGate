@@ -1,0 +1,66 @@
+# Copy this directory, set the Authentik URL/flows, and store the token with:
+# printf '%s\n' "$AUTHENTIK_TOKEN" | arrgate secrets set authentik --stdin
+version: 1
+installation:
+  name: media
+  timezone: UTC
+identity:
+  provider: authentik
+  mode: existing
+  base_url: https://auth.example.com
+  token_secret_ref: keyring:arrgate/authentik
+  authentik:
+    authentication_flow: REPLACE_WITH_EXISTING_FLOW_UUID
+    authorization_flow: REPLACE_WITH_EXISTING_FLOW_UUID
+    invalidation_flow: REPLACE_WITH_EXISTING_FLOW_UUID
+proxy:
+  provider: caddy
+  mode: existing
+  network: arrgate-proxy
+  backend_network: arrgate-backend
+  managed_dir: ./examples/arrgate-managed
+  compose_file: compose.arrgate.yaml
+  compose_service: caddy
+domains:
+  scheme: https
+policies:
+  media_admins:
+    authentication: two_factor
+applications:
+  sonarr:
+    enabled: true
+    hostname: sonarr.example.com
+    upstream: http://sonarr:8989
+    policy: media_admins
+    strategy: external_auth
+    compose_service: sonarr
+    config_path: servarr/sonarr/config.xml
+    api:
+      exposure: internal
+  radarr:
+    enabled: true
+    hostname: radarr.example.com
+    upstream: http://radarr:7878
+    policy: media_admins
+    strategy: external_auth
+    compose_service: radarr
+    config_path: servarr/radarr/config.xml
+    api:
+      exposure: internal
+  prowlarr:
+    enabled: true
+    hostname: prowlarr.example.com
+    upstream: http://prowlarr:9696
+    policy: media_admins
+    strategy: external_auth
+    compose_service: prowlarr
+    config_path: servarr/prowlarr/config.xml
+    api:
+      exposure: internal
+recovery:
+  enabled: false
+  default_duration: 15m
+  allowed_networks: []
+monitoring:
+  drift_checks: true
+  check_interval: 15m

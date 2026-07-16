@@ -1,0 +1,33 @@
+package config
+
+import "testing"
+
+func TestValidateRejectsUnsafeConfig(t *testing.T) {
+	c := Default()
+	c.Identity.BaseURL = "https://auth.example.test"
+	c.Applications["sonarr"] = Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "missing", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected unknown policy failure")
+	}
+}
+
+func TestValidateRequiresIdentityAndHTTPSForApps(t *testing.T) {
+	c := Default()
+	c.Policies["admins"] = Policy{}
+	c.Applications["sonarr"] = Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected identity URL failure")
+	}
+	c.Identity.BaseURL = "https://auth.example.test"
+	c.Domains.Scheme = "http"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected HTTPS failure")
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	c, err := Parse([]byte("version: 1\ninstallation: {name: test}\nidentity: {provider: authentik, mode: existing}\nproxy: {provider: caddy}\ndomains: {scheme: https}\nrecovery: {default_duration: 15m}\nmonitoring: {check_interval: 15m}\n"))
+	if err != nil || c.Recovery.DefaultDuration == 0 {
+		t.Fatalf("parse: %v, %#v", err, c)
+	}
+}

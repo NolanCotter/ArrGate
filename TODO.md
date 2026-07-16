@@ -1,0 +1,17 @@
+# ArrGate delivery tracker
+
+- [x] Establish CLI, typed configuration, redacted structured logging, state directory, transactions, backups, and Docker discovery.
+- [x] Define the browser-versus-API security model and managed-resource boundaries.
+- [x] Implement Caddy managed snippets and Authentik API adapter foundations.
+- [x] Implement Sonarr/Radarr/Prowlarr XML authentication backup/update helpers.
+- [x] Implement transactional Compose mutation/reconciliation for Caddy plus configured Servarr services, including staged `docker compose config`, live Caddy validation, targeted recreation, and rollback reconciliation.
+- [x] Implement bind-mount discovery and transactional native External-auth staging for Sonarr, Radarr, and Prowlarr, with optional API readiness checks.
+- [x] Implement plan, apply (safe managed Caddy artifacts), verify, doctor, recovery, and rollback command paths.
+- [x] Add safe disabled-stack import, policy/application inspection, redacted audit logs, and support bundles.
+- [x] Model managed private-network isolation and block External authentication plans with discovered published backend ports.
+- [ ] Complete Authentik group/MFA-policy and outpost lifecycle, then add authenticated end-to-end deployment tests.
+- [ ] Add live Traefik, Nginx, NPM, and Authelia adapters.
+- [ ] Add all remaining application adapters and their real integration tests.
+- [ ] Expand the Bubble Tea wizard/dashboard and release hardening.
+
+The unchecked items intentionally remain visible: ArrGate fails safe rather than claiming unimplemented infrastructure operations succeeded.

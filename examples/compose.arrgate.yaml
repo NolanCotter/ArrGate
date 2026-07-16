@@ -1,0 +1,26 @@
+services:
+  caddy:
+    image: caddy:2
+    ports:
+      - "8080:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./arrgate-managed:/etc/caddy/arrgate:ro
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    ports:
+      - "8989:8989"
+    volumes:
+      - ./servarr/sonarr:/config
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    ports:
+      - "7878:7878"
+    volumes:
+      - ./servarr/radarr:/config
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    ports:
+      - "9696:9696"
+    volumes:
+      - ./servarr/prowlarr:/config
