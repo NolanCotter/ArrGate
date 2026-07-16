@@ -12,49 +12,58 @@ import (
 	"github.com/arrgate/arrgate/internal/config"
 )
 
-type Check struct {
-	Name   string `json:"name"`
-	Target string `json:"target"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
+// CheckResult is a portable verification result for CLI, TUI, and JSON clients.
+type CheckResult struct {
+	Name        string `json:"name"`
+	Target      string `json:"target,omitempty"`
+	Status      string `json:"status"`
+	Severity    string `json:"severity"`
+	Detail      string `json:"detail"`
+	Remediation string `json:"remediation,omitempty"`
 }
+
+// Check is retained as a compatibility alias for early adapter callers.
+type Check = CheckResult
 
 // VerifyBrowserRoutes checks that unauthenticated traffic, including forged identity
 // headers, cannot receive an application response.
-func VerifyBrowserRoutes(ctx context.Context, c config.Config) []Check {
+func VerifyBrowserRoutes(ctx context.Context, c config.Config) []CheckResult {
 	client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
-	checks := make([]Check, 0, len(c.Applications)*2)
+	checks := make([]CheckResult, 0, len(c.Applications)*2)
 	for id, app := range c.Applications {
 		if !app.Enabled {
 			continue
 		}
 		target := c.Domains.Scheme + "://" + app.Hostname
 		if _, err := url.ParseRequestURI(target); err != nil {
-			checks = append(checks, Check{Name: id + " browser route", Target: target, Status: "failed", Detail: err.Error()})
+			checks = append(checks, failedCheck(id+" browser route", target, err.Error(), "correct the configured hostname before verifying browser access"))
 			continue
 		}
 		plain, err := request(ctx, client, target, false)
 		if err != nil {
-			checks = append(checks, Check{Name: id + " browser route", Target: target, Status: "failed", Detail: err.Error()})
+			checks = append(checks, failedCheck(id+" browser route", target, err.Error(), "confirm the proxy is reachable and its certificate is trusted"))
 			continue
 		}
 		if !isUnauthenticated(plain.StatusCode) {
-			checks = append(checks, Check{Name: id + " browser route", Target: target, Status: "failed", Detail: fmt.Sprintf("unauthenticated request returned %d", plain.StatusCode)})
+			checks = append(checks, failedCheck(id+" browser route", target, fmt.Sprintf("unauthenticated request returned %d", plain.StatusCode), "check the managed proxy import and Authentik forward-auth configuration"))
 			continue
 		}
-		checks = append(checks, Check{Name: id + " browser route", Target: target, Status: "passed", Detail: fmt.Sprintf("unauthenticated request returned %d", plain.StatusCode)})
+		checks = append(checks, CheckResult{Name: id + " browser route", Target: target, Status: "passed", Severity: "info", Detail: fmt.Sprintf("unauthenticated request returned %d", plain.StatusCode)})
 		spoofed, err := request(ctx, client, target, true)
 		if err != nil {
-			checks = append(checks, Check{Name: id + " spoofed identity headers", Target: target, Status: "failed", Detail: err.Error()})
+			checks = append(checks, failedCheck(id+" spoofed identity headers", target, err.Error(), "confirm the proxy is reachable and its certificate is trusted"))
 			continue
 		}
 		if !isUnauthenticated(spoofed.StatusCode) {
-			checks = append(checks, Check{Name: id + " spoofed identity headers", Target: target, Status: "failed", Detail: fmt.Sprintf("spoofed request returned %d", spoofed.StatusCode)})
+			checks = append(checks, failedCheck(id+" spoofed identity headers", target, fmt.Sprintf("spoofed request returned %d", spoofed.StatusCode), "ensure identity headers are stripped before forward authentication"))
 			continue
 		}
-		checks = append(checks, Check{Name: id + " spoofed identity headers", Target: target, Status: "passed", Detail: fmt.Sprintf("spoofed request returned %d", spoofed.StatusCode)})
+		checks = append(checks, CheckResult{Name: id + " spoofed identity headers", Target: target, Status: "passed", Severity: "info", Detail: fmt.Sprintf("spoofed request returned %d", spoofed.StatusCode)})
 	}
 	return checks
+}
+func failedCheck(name, target, detail, remediation string) CheckResult {
+	return CheckResult{Name: name, Target: target, Status: "failed", Severity: "critical", Detail: detail, Remediation: remediation}
 }
 func request(ctx context.Context, client *http.Client, target string, spoof bool) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

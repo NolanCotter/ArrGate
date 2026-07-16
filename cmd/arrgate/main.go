@@ -271,6 +271,11 @@ func applyCmd(o *options) *cobra.Command {
 			return err
 		}
 		if change != nil {
+			if err = tx.RecordReconciliation(transaction.Reconciliation{Driver: "docker_compose", Directory: change.directory, ComposeFile: change.path, Services: change.result.ChangedServices}); err != nil {
+				cleanupAuthentik(cmd, c, created)
+				rollbackFailedApply(cmd, tx, change, c, o.configPath)
+				return err
+			}
 			if err = compose.Reconcile(cmd.Context(), compose.ExecRunner{}, change.directory, change.path, change.result.ChangedServices); err != nil {
 				cleanupAuthentik(cmd, c, created)
 				rollbackFailedApply(cmd, tx, change, c, o.configPath)
@@ -591,21 +596,21 @@ func verifyCmd(o *options) *cobra.Command {
 		}
 		headerSanitized := !hasEnabledApps || (c.Proxy.Provider == "caddy" && strings.Contains(string(snippet), "request_header -X-Authentik-Username")) || (c.Proxy.Provider == "traefik" && strings.Contains(string(snippet), "trustForwardHeader: false"))
 		failed := !headerSanitized
-		checks := []map[string]any{{"name": "configuration validation", "status": "passed"}, {"name": "header sanitization", "status": headerSanitized}}
+		checks := []validation.CheckResult{{Name: "configuration validation", Status: "passed", Severity: "info", Detail: "configuration parsed and generated proxy artifact successfully"}, {Name: "header sanitization", Status: checkStatus(headerSanitized), Severity: checkSeverity(headerSanitized), Detail: "managed proxy artifact strips client-supplied identity headers", Remediation: "use a supported Caddy or Traefik managed artifact"}}
 		for id, a := range c.Applications {
 			if a.Enabled {
 				internal := validation.IsInternalUpstream(a.Upstream)
 				if !internal {
 					failed = true
 				}
-				checks = append(checks, map[string]any{"name": id + " API separation", "status": internal, "detail": "API upstream must use private Docker DNS; authenticated API tests require an explicit secret reference."})
+				checks = append(checks, validation.CheckResult{Name: id + " API separation", Status: checkStatus(internal), Severity: checkSeverity(internal), Detail: "API upstream must use private Docker DNS; authenticated API tests require an explicit secret reference.", Remediation: "use a Docker service name instead of a public, localhost, or IP endpoint"})
 			}
 		}
 		for _, check := range validation.VerifyBrowserRoutes(cmd.Context(), c) {
 			if check.Status == "failed" {
 				failed = true
 			}
-			checks = append(checks, map[string]any{"name": check.Name, "target": check.Target, "status": check.Status, "detail": check.Detail})
+			checks = append(checks, check)
 		}
 		if err := emit(o, checks); err != nil {
 			return err
@@ -615,6 +620,18 @@ func verifyCmd(o *options) *cobra.Command {
 		}
 		return nil
 	}}
+}
+func checkStatus(passed bool) string {
+	if passed {
+		return "passed"
+	}
+	return "failed"
+}
+func checkSeverity(passed bool) string {
+	if passed {
+		return "info"
+	}
+	return "critical"
 }
 func backupCmd(o *options) *cobra.Command {
 	var verify string
@@ -681,6 +698,9 @@ func rollbackCmd(o *options) *cobra.Command {
 		if id == "" {
 			return errors.New("--transaction is required")
 		}
+		if o.nonInteractive && !o.approve {
+			return errors.New("--non-interactive requires --approve for rollback")
+		}
 		s, err := state.Open(o.stateDir)
 		if err != nil {
 			return err
@@ -695,10 +715,26 @@ func rollbackCmd(o *options) *cobra.Command {
 		if err := transaction.RollbackJournal(s, id); err != nil {
 			return err
 		}
+		if err := rollbackReconciliations(cmd, journal); err != nil {
+			return err
+		}
 		return emit(o, map[string]string{"transaction": id, "status": "rolled_back"})
 	}}
 	cmd.Flags().StringVar(&id, "transaction", "", "transaction ID")
 	return cmd
+}
+func rollbackReconciliations(cmd *cobra.Command, journal transaction.Journal) error {
+	for _, reconciliation := range journal.Reconciliations {
+		switch reconciliation.Driver {
+		case "docker_compose":
+			if err := compose.Reconcile(cmd.Context(), compose.ExecRunner{}, reconciliation.Directory, reconciliation.ComposeFile, reconciliation.Services); err != nil {
+				return fmt.Errorf("reconcile rolled-back Docker Compose services: %w", err)
+			}
+		default:
+			return fmt.Errorf("unsupported rollback reconciliation driver %q", reconciliation.Driver)
+		}
+	}
+	return nil
 }
 func rollbackAuthentik(cmd *cobra.Command, configPath string, journal transaction.Journal) error {
 	if len(journal.External) == 0 {

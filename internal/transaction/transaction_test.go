@@ -32,3 +32,24 @@ func TestRollbackRestoresFile(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestRecordReconciliationPersistsWithJournal(t *testing.T) {
+	s, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := Begin(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.RecordReconciliation(Reconciliation{Driver: "docker_compose", Directory: "/stack", ComposeFile: "/stack/compose.yaml", Services: []string{"caddy", "sonarr"}}); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := ReadJournal(s, tx.Journal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(journal.Reconciliations) != 1 || journal.Reconciliations[0].Services[1] != "sonarr" {
+		t.Fatalf("unexpected reconciliations: %#v", journal.Reconciliations)
+	}
+}

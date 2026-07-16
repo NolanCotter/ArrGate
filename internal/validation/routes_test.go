@@ -35,3 +35,10 @@ func TestIsInternalUpstream(t *testing.T) {
 		t.Fatal("unexpected internal upstream classification")
 	}
 }
+
+func TestFailedCheckIncludesCriticalRemediation(t *testing.T) {
+	result := failedCheck("spoof", "https://example.test", "unexpected 200", "strip headers")
+	if result.Status != "failed" || result.Severity != "critical" || result.Remediation == "" {
+		t.Fatalf("unexpected check result: %#v", result)
+	}
+}

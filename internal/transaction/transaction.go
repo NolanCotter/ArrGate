@@ -16,17 +16,27 @@ type FileAction struct {
 	Existed bool   `json:"existed"`
 }
 type Journal struct {
-	ID        string           `json:"id"`
-	CreatedAt time.Time        `json:"created_at"`
-	Status    string           `json:"status"`
-	Actions   []FileAction     `json:"actions"`
-	Failure   string           `json:"failure,omitempty"`
-	External  []ExternalAction `json:"external,omitempty"`
+	ID              string           `json:"id"`
+	CreatedAt       time.Time        `json:"created_at"`
+	Status          string           `json:"status"`
+	Actions         []FileAction     `json:"actions"`
+	Failure         string           `json:"failure,omitempty"`
+	External        []ExternalAction `json:"external,omitempty"`
+	Reconciliations []Reconciliation `json:"reconciliations,omitempty"`
 }
 type ExternalAction struct {
 	Kind    string `json:"kind"`
 	ID      string `json:"id"`
 	Created bool   `json:"created"`
+}
+
+// Reconciliation records the narrow runtime change needed after file rollback.
+// It intentionally carries service names rather than a whole-stack command.
+type Reconciliation struct {
+	Driver      string   `json:"driver"`
+	Directory   string   `json:"directory"`
+	ComposeFile string   `json:"compose_file"`
+	Services    []string `json:"services"`
 }
 type Transaction struct {
 	store   state.Store
@@ -69,6 +79,10 @@ func (t *Transaction) ReplaceFile(target string, data []byte, mode os.FileMode) 
 func (t *Transaction) Commit() error { t.Journal.Status = "committed"; return t.save() }
 func (t *Transaction) RecordExternal(action ExternalAction) error {
 	t.Journal.External = append(t.Journal.External, action)
+	return t.save()
+}
+func (t *Transaction) RecordReconciliation(reconciliation Reconciliation) error {
+	t.Journal.Reconciliations = append(t.Journal.Reconciliations, reconciliation)
 	return t.save()
 }
 func (t *Transaction) Fail(err error) error {
