@@ -33,7 +33,7 @@ func Supports(id string) bool {
 // authentication mode. The caller owns the atomic replacement and backup.
 func StageExternalAuthentication(path string) (Update, error) {
 	if path == "" {
-		return Update{}, fmt.Errorf("Servarr config path is required")
+		return Update{}, fmt.Errorf("servarr config path is required")
 	}
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -66,11 +66,11 @@ func CheckReady(ctx context.Context, client *http.Client, baseURL, apiKey string
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Servarr readiness request: %w", err)
+		return fmt.Errorf("servarr readiness request: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Servarr readiness endpoint returned %s", response.Status)
+		return fmt.Errorf("servarr readiness endpoint returned %s", response.Status)
 	}
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 
 func TraefikDynamic(c config.Config) ([]byte, error) {
 	if c.Proxy.Provider != "traefik" {
-		return nil, fmt.Errorf("Traefik configuration requested for %s", c.Proxy.Provider)
+		return nil, fmt.Errorf("traefik configuration requested for %s", c.Proxy.Provider)
 	}
 	var names []string
 	for name, app := range c.Applications {

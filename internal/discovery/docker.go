@@ -46,7 +46,7 @@ func Scan(ctx context.Context) (Report, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return Report{}, fmt.Errorf("Docker Engine API returned %s", response.Status)
+		return Report{}, fmt.Errorf("docker engine API returned %s", response.Status)
 	}
 	var containers []engineContainer
 	if err := json.NewDecoder(response.Body).Decode(&containers); err != nil {
@@ -127,14 +127,14 @@ func engineClient() (*http.Client, string, error) {
 	case "unix":
 		path := u.Path
 		if path == "" {
-			return nil, "", fmt.Errorf("DOCKER_HOST unix socket is empty")
+			return nil, "", fmt.Errorf("docker host unix socket is empty")
 		}
 		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dialer.DialContext(ctx, "unix", path) }
 		return &http.Client{Transport: transport, Timeout: 15 * time.Second}, "http://docker", nil
 	case "tcp", "http", "https":
 		if u.Host == "" {
-			return nil, "", fmt.Errorf("DOCKER_HOST has no host")
+			return nil, "", fmt.Errorf("docker host has no host")
 		}
 		scheme := u.Scheme
 		if scheme == "tcp" {

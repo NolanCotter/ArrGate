@@ -59,7 +59,7 @@ func SetAuthenticationBytes(b []byte, method string) ([]byte, error) {
 		}
 	}
 	if !found {
-		return nil, fmt.Errorf("AuthenticationMethod was not present; refusing to inject a duplicate XML setting")
+		return nil, fmt.Errorf("authentication method was not present; refusing to inject a duplicate XML setting")
 	}
 	if err := enc.Flush(); err != nil {
 		return nil, err

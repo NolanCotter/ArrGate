@@ -76,7 +76,7 @@ func Reconcile(ctx context.Context, runner Runner, directory, composeFile string
 // recreated. This catches a broken import without bringing the stack down.
 func ValidateCaddy(ctx context.Context, runner Runner, directory, composeFile, service, configPath string) error {
 	if service == "" {
-		return fmt.Errorf("Caddy Compose service is required")
+		return fmt.Errorf("caddy Compose service is required")
 	}
 	if configPath == "" {
 		configPath = "/etc/caddy/Caddyfile"

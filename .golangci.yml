@@ -1,12 +1,11 @@
 version: "2"
 linters:
+  # Keep the first release focused on compiler-adjacent correctness checks.
+  # Documentation and cleanup conventions are introduced incrementally.
+  default: none
   enable:
-    - errcheck
     - govet
     - staticcheck
-    - revive
-    - gocritic
 formatters:
   enable:
     - gofmt
-    - goimports

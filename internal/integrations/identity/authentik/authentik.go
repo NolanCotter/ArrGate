@@ -45,7 +45,7 @@ type ManagedResources struct {
 func (c Client) Validate(ctx context.Context) error {
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Scheme != "https" {
-		return fmt.Errorf("Authentik URL must be HTTPS")
+		return fmt.Errorf("authentik URL must be HTTPS")
 	}
 	req, err := c.request(ctx, http.MethodGet, "/api/v3/core/users/me/")
 	if err != nil {
@@ -53,11 +53,11 @@ func (c Client) Validate(ctx context.Context) error {
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("Authentik API: %w", err)
+		return fmt.Errorf("authentik API: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Authentik API returned %s", resp.Status)
+		return fmt.Errorf("authentik API returned %s", resp.Status)
 	}
 	return nil
 }
@@ -78,7 +78,7 @@ func (c Client) FindProxyProvider(ctx context.Context, name string) (*ProxyProvi
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Authentik proxy provider list returned %s", resp.Status)
+		return nil, fmt.Errorf("authentik proxy provider list returned %s", resp.Status)
 	}
 	var page providerPage
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
@@ -88,7 +88,7 @@ func (c Client) FindProxyProvider(ctx context.Context, name string) (*ProxyProvi
 		return nil, nil
 	}
 	if len(page.Results) > 1 {
-		return nil, fmt.Errorf("Authentik returned multiple proxy providers named %q", name)
+		return nil, fmt.Errorf("authentik returned multiple proxy providers named %q", name)
 	}
 	return &page.Results[0], nil
 }
@@ -141,12 +141,12 @@ func (c Client) RemoveCreated(ctx context.Context, r ManagedResources) error {
 func (p ForwardAuthPlan) validate() error {
 	for label, value := range map[string]string{"provider name": p.ProviderName, "application name": p.ApplicationName, "application slug": p.ApplicationSlug, "external host": p.ExternalHost, "authentication flow": p.AuthenticationFlow, "authorization flow": p.AuthorizationFlow, "invalidation flow": p.InvalidationFlow} {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("Authentik %s is required", label)
+			return fmt.Errorf("authentik %s is required", label)
 		}
 	}
 	u, err := url.Parse(p.ExternalHost)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("Authentik external host must be an HTTPS URL")
+		return fmt.Errorf("authentik external host must be an HTTPS URL")
 	}
 	return nil
 }
@@ -177,7 +177,7 @@ func (c Client) ensureApplication(ctx context.Context, p ForwardAuthPlan, provid
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("Authentik application lookup returned %s", resp.Status)
+		return false, fmt.Errorf("authentik application lookup returned %s", resp.Status)
 	}
 	var app Application
 	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
@@ -234,7 +234,7 @@ func (c Client) postJSON(ctx context.Context, path string, body any, expected in
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != expected {
-		return fmt.Errorf("Authentik POST %s returned %s", path, resp.Status)
+		return fmt.Errorf("authentik POST %s returned %s", path, resp.Status)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

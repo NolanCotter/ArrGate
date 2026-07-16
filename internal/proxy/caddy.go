@@ -24,13 +24,13 @@ func (ExecRunner) Run(ctx context.Context, bin string, args ...string) error {
 // Caller supplies the complete Caddy config path; ArrGate never overwrites it.
 func ValidateAndReload(ctx context.Context, runner CaddyRunner, binary, configPath string) error {
 	if binary == "" {
-		return fmt.Errorf("Caddy binary is required for validation and reload")
+		return fmt.Errorf("caddy binary is required for validation and reload")
 	}
 	if err := runner.Run(ctx, binary, "validate", "--config", configPath, "--adapter", "caddyfile"); err != nil {
-		return fmt.Errorf("Caddy validation failed: %w", err)
+		return fmt.Errorf("caddy validation failed: %w", err)
 	}
 	if err := runner.Run(ctx, binary, "reload", "--config", configPath, "--adapter", "caddyfile"); err != nil {
-		return fmt.Errorf("Caddy reload failed: %w", err)
+		return fmt.Errorf("caddy reload failed: %w", err)
 	}
 	return nil
 }
@@ -38,7 +38,7 @@ func ValidateAndReload(ctx context.Context, runner CaddyRunner, binary, configPa
 // CaddySnippet is a managed import. It removes client-supplied identity headers before forwarding.
 func CaddySnippet(c config.Config) ([]byte, error) {
 	if c.Proxy.Provider != "caddy" {
-		return nil, fmt.Errorf("Caddy snippet requested for %s", c.Proxy.Provider)
+		return nil, fmt.Errorf("caddy snippet requested for %s", c.Proxy.Provider)
 	}
 	var names []string
 	for name, app := range c.Applications {
