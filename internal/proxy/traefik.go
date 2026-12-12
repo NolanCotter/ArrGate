@@ -72,6 +72,9 @@ func Generated(c config.Config) (string, []byte, error) {
 	case "traefik":
 		b, e := TraefikDynamic(c)
 		return "arrgate.traefik.yaml", b, e
+	case "nginx":
+		b, e := NginxServers(c)
+		return "arrgate.nginx.conf", b, e
 	default:
 		return "", nil, fmt.Errorf("managed generation for proxy %q is not implemented", c.Proxy.Provider)
 	}
