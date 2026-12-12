@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateRejectsUnsafeConfig(t *testing.T) {
 	c := Default()
@@ -57,5 +60,24 @@ func TestValidateRejectsBlankAndDuplicatePolicyGroups(t *testing.T) {
 	c.Policies["admins"] = Policy{Groups: []string{"media-users", "media-admins"}}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("distinct groups should validate: %v", err)
+	}
+}
+
+func TestValidateRefusesExternalAuthForAppsWithoutSupport(t *testing.T) {
+	c := Default()
+	c.Identity.BaseURL = "https://auth.example.test"
+	c.Policies["admins"] = Policy{}
+	c.Applications["jellyfin"] = Application{Enabled: true, Hostname: "jellyfin.example.test", Upstream: "http://jellyfin:8096", Policy: "admins", Strategy: "external_auth", API: API{Exposure: "internal"}}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "does not support external authentication") {
+		t.Fatalf("expected capability refusal, got %v", err)
+	}
+	c.Applications["jellyfin"] = Application{Enabled: true, Hostname: "jellyfin.example.test", Upstream: "http://jellyfin:8096", Policy: "admins", Strategy: "native_auth", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("native_auth should validate: %v", err)
+	}
+	c.Applications["sonarr"] = Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", Strategy: "external_auth", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("servarr external_auth should validate: %v", err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/NolanCotter/ArrGate/internal/config"
 	"github.com/NolanCotter/ArrGate/internal/discovery"
 	"github.com/NolanCotter/ArrGate/internal/integrations/applications/catalog"
+	"github.com/NolanCotter/ArrGate/internal/integrations/applications/native"
 	"github.com/NolanCotter/ArrGate/internal/integrations/applications/servarr"
 	"github.com/NolanCotter/ArrGate/internal/integrations/identity/authentik"
 	"github.com/NolanCotter/ArrGate/internal/networking"
@@ -331,7 +332,7 @@ func applyCmd(o *options) *cobra.Command {
 				return err
 			}
 		}
-		if err := verifyServarrReadiness(cmd, c); err != nil {
+		if err := verifyApplicationReadiness(cmd, c); err != nil {
 			cleanupAuthentik(cmd, c, created)
 			rollbackFailedApply(cmd, tx, change, c, o.configPath)
 			return err
@@ -433,16 +434,25 @@ func servarrPlan(changes []servarrChange) []map[string]string {
 	return plan
 }
 
-func verifyServarrReadiness(cmd *cobra.Command, c config.Config) error {
+func verifyApplicationReadiness(cmd *cobra.Command, c config.Config) error {
 	for id, application := range c.Applications {
-		if !application.Enabled || application.API.URL == "" || !servarr.Supports(id) {
+		if !application.Enabled || application.API.URL == "" {
+			continue
+		}
+		if !servarr.Supports(id) && !native.Supports(id) {
 			continue
 		}
 		key, err := secrets.Get(application.API.KeySecretRef)
 		if err != nil {
 			return fmt.Errorf("load %s API key: %w", id, err)
 		}
-		if err := servarr.CheckReady(cmd.Context(), nil, application.API.URL, key); err != nil {
+		if servarr.Supports(id) {
+			if err := servarr.CheckReady(cmd.Context(), nil, application.API.URL, key); err != nil {
+				return fmt.Errorf("verify %s readiness: %w", id, err)
+			}
+			continue
+		}
+		if err := native.CheckReady(cmd.Context(), nil, id, application.API.URL, key); err != nil {
 			return fmt.Errorf("verify %s readiness: %w", id, err)
 		}
 	}

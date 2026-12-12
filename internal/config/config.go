@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/NolanCotter/ArrGate/internal/integrations/applications/catalog"
 )
 
 type Config struct {
@@ -169,6 +171,11 @@ func (c Config) Validate() error {
 		}
 		if a.Strategy != "" && a.Strategy != "external_auth" && a.Strategy != "forward_auth_plus_native" && a.Strategy != "native_auth" {
 			return fmt.Errorf("applications.%s.strategy: unsupported strategy %q", id, a.Strategy)
+		}
+		if a.Strategy == "external_auth" {
+			if profile, err := catalog.Get(id); err == nil && !profile.Capabilities.SupportsExternalAuth {
+				return fmt.Errorf("applications.%s.strategy: %s does not support external authentication safely; use %q (%s)", id, id, profile.RecommendedStrategy, profile.Caveat)
+			}
 		}
 		if a.Strategy == "external_auth" && a.API.Exposure != "internal" {
 			return fmt.Errorf("applications.%s.api.exposure: external_auth requires internal API exposure", id)
