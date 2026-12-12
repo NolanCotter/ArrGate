@@ -152,7 +152,7 @@ func TestFindGroupUsesExactNameAndRejectsDuplicates(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer secret" {
 			t.Errorf("missing bearer auth")
 		}
-		if r.URL.Path != "/api/v3/core/groups/" || !strings.Contains(r.URL.RawQuery, "name__iexact=media-users") {
+		if r.URL.Path != "/api/v3/core/groups/" || !strings.Contains(r.URL.RawQuery, "name=media-users") {
 			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		_, _ = w.Write([]byte(body))
@@ -219,7 +219,7 @@ func TestEnsureExpressionPolicyCreatesAdoptsAndDetectsDrift(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/policies/expression/":
-			if !strings.Contains(r.URL.RawQuery, "name__iexact=media-mfa") {
+			if !strings.Contains(r.URL.RawQuery, "name=media-mfa") {
 				t.Errorf("unexpected query: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(existing))

@@ -143,6 +143,8 @@ func (c Client) FindProxyProvider(ctx context.Context, name string) (*ProxyProvi
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("provider name is required")
 	}
+	// Live-verified (2026.11): name__iexact is the working exact filter on
+	// this endpoint; ?name is silently ignored instead (inverse of groups).
 	req, err := c.request(ctx, http.MethodGet, "/api/v3/providers/proxy/?name__iexact="+url.QueryEscape(name))
 	if err != nil {
 		return nil, err
@@ -209,6 +211,7 @@ func (c Client) FindOutpost(ctx context.Context, name string) (*Outpost, error) 
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("outpost name is required")
 	}
+	// Live-verified (2026.11): name__iexact is the working exact filter here.
 	req, err := c.request(ctx, http.MethodGet, "/api/v3/outposts/instances/?name__iexact="+url.QueryEscape(name))
 	if err != nil {
 		return nil, err
@@ -255,7 +258,10 @@ func (c Client) EnsureOutpost(ctx context.Context, plan OutpostPlan) (Outpost, b
 		}
 		return *existing, false, nil
 	}
-	body := map[string]any{"name": plan.Name, "type": "proxy", "providers": plan.ProviderPKs}
+	// config is a required object since at least 2026.x (live-verified: the
+	// API 400s without it); an empty object is accepted and ArrGate does not
+	// steer outpost runtime knobs.
+	body := map[string]any{"name": plan.Name, "type": "proxy", "providers": plan.ProviderPKs, "config": map[string]any{}}
 	var out Outpost
 	if err := c.postJSON(ctx, "/api/v3/outposts/instances/", body, http.StatusCreated, &out); err != nil {
 		return Outpost{}, false, err
@@ -302,7 +308,9 @@ func (c Client) FindGroup(ctx context.Context, name string) (*Group, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("authentik group name is required")
 	}
-	req, err := c.request(ctx, http.MethodGet, "/api/v3/core/groups/?name__iexact="+url.QueryEscape(name))
+	// Live-verified (2026.11): name__iexact is silently ignored on this
+	// endpoint and returns every group; ?name= is the exact-match filter.
+	req, err := c.request(ctx, http.MethodGet, "/api/v3/core/groups/?name="+url.QueryEscape(name))
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +386,9 @@ func (c Client) FindExpressionPolicy(ctx context.Context, name string) (*Express
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("authentik expression policy name is required")
 	}
-	req, err := c.request(ctx, http.MethodGet, "/api/v3/policies/expression/?name__iexact="+url.QueryEscape(name))
+	// Live-verified (2026.11): name__iexact is silently ignored here as
+	// well; ?name= is the exact-match filter.
+	req, err := c.request(ctx, http.MethodGet, "/api/v3/policies/expression/?name="+url.QueryEscape(name))
 	if err != nil {
 		return nil, err
 	}
