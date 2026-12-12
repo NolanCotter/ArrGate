@@ -75,6 +75,9 @@ func Generated(c config.Config) (string, []byte, error) {
 	case "nginx":
 		b, e := NginxServers(c)
 		return "arrgate.nginx.conf", b, e
+	case "npm":
+		b, e := NPMHosts(c)
+		return "arrgate.npm.json", b, e
 	default:
 		return "", nil, fmt.Errorf("managed generation for proxy %q is not implemented", c.Proxy.Provider)
 	}
