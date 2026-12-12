@@ -26,6 +26,8 @@ domains:
 policies:
   media_admins:
     authentication: two_factor
+    groups:
+      - media-users
 applications:
   sonarr:
     enabled: true

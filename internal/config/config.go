@@ -192,6 +192,17 @@ func (c Config) Validate() error {
 		if policy.Authentication != "" && policy.Authentication != "none" && policy.Authentication != "password" && policy.Authentication != "two_factor" {
 			return fmt.Errorf("policies.%s.authentication: must be none, password, or two_factor", id)
 		}
+		seen := map[string]bool{}
+		for i, group := range policy.Groups {
+			name := strings.TrimSpace(group)
+			if name == "" {
+				return fmt.Errorf("policies.%s.groups[%d]: group name is required", id, i)
+			}
+			if seen[name] {
+				return fmt.Errorf("policies.%s.groups[%d]: duplicate group %q", id, i, name)
+			}
+			seen[name] = true
+		}
 	}
 	return nil
 }

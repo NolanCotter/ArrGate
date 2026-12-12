@@ -513,6 +513,53 @@ func applyAuthentik(cmd *cobra.Command, c config.Config, tx *transaction.Transac
 		return nil, err
 	}
 	var created []authentik.ManagedResources
+	// Access groups and MFA policies are ensured before the application
+	// resources so a newly created policy group exists when an operator
+	// binds it; cleanup reverses this order.
+	seenGroups := map[string]bool{}
+	seenPolicies := map[string]bool{}
+	for _, a := range c.Applications {
+		if !a.Enabled {
+			continue
+		}
+		policy := c.Policies[a.Policy]
+		for _, groupName := range policy.Groups {
+			if seenGroups[groupName] {
+				continue
+			}
+			seenGroups[groupName] = true
+			group, groupCreated, err := client.EnsureGroup(cmd.Context(), groupName)
+			if err != nil {
+				return created, err
+			}
+			if !groupCreated {
+				continue
+			}
+			created = append(created, authentik.ManagedResources{GroupPK: group.PK, GroupName: groupName, GroupCreated: true})
+			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_group", ID: groupName, Created: true}); err != nil {
+				return created, err
+			}
+		}
+		if policy.Authentication != "two_factor" {
+			continue
+		}
+		policyName := managedSlug(c.Installation.Name, a.Policy, "mfa")
+		if seenPolicies[policyName] {
+			continue
+		}
+		seenPolicies[policyName] = true
+		mfaPolicy, policyCreated, err := client.EnsureExpressionPolicy(cmd.Context(), authentik.ExpressionPolicyPlan{Name: policyName, Expression: authentik.MFAExpression})
+		if err != nil {
+			return created, err
+		}
+		if !policyCreated {
+			continue
+		}
+		created = append(created, authentik.ManagedResources{PolicyPK: mfaPolicy.PK, PolicyCreated: true})
+		if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_policy", ID: mfaPolicy.PK, Created: true}); err != nil {
+			return created, err
+		}
+	}
 	var providerPKs []int
 	for id, a := range c.Applications {
 		if !a.Enabled {
@@ -879,23 +926,9 @@ func rollbackAuthentik(cmd *cobra.Command, configPath string, journal transactio
 		return fmt.Errorf("load Authentik token for rollback: %w", err)
 	}
 	var resources []authentik.ManagedResources
-	var current authentik.ManagedResources
-	for _, action := range journal.External {
-		switch action.Kind {
-		case "authentik_proxy_provider":
-			id, err := strconv.Atoi(action.ID)
-			if err != nil {
-				return fmt.Errorf("invalid Authentik provider ID in journal: %w", err)
-			}
-			current = authentik.ManagedResources{Provider: authentik.ProxyProvider{PK: id}, ProviderCreated: action.Created}
-		case "authentik_application":
-			current.ApplicationSlug, current.ApplicationCreated = action.ID, action.Created
-			resources = append(resources, current)
-			current = authentik.ManagedResources{}
-		}
-	}
-	if current.Provider.PK != 0 {
-		return errors.New("incomplete Authentik transaction journal")
+	resources, err = authentikExternalResources(journal)
+	if err != nil {
+		return err
 	}
 	client := authentik.Client{BaseURL: c.Identity.BaseURL, Token: token}
 	for i := len(resources) - 1; i >= 0; i-- {
@@ -904,6 +937,39 @@ func rollbackAuthentik(cmd *cobra.Command, configPath string, journal transactio
 		}
 	}
 	return nil
+}
+
+// authentikExternalResources reconstructs the created Authentik resources
+// recorded in a transaction journal. Records come back in journal order so the
+// caller can delete them in reverse, which removes the outpost before the
+// providers it references and the policies/groups after the applications.
+func authentikExternalResources(journal transaction.Journal) ([]authentik.ManagedResources, error) {
+	var resources []authentik.ManagedResources
+	var current authentik.ManagedResources
+	for _, action := range journal.External {
+		switch action.Kind {
+		case "authentik_proxy_provider":
+			id, err := strconv.Atoi(action.ID)
+			if err != nil {
+				return nil, fmt.Errorf("invalid Authentik provider ID in journal: %w", err)
+			}
+			current = authentik.ManagedResources{Provider: authentik.ProxyProvider{PK: id}, ProviderCreated: action.Created}
+		case "authentik_application":
+			current.ApplicationSlug, current.ApplicationCreated = action.ID, action.Created
+			resources = append(resources, current)
+			current = authentik.ManagedResources{}
+		case "authentik_outpost":
+			resources = append(resources, authentik.ManagedResources{OutpostPK: action.ID, OutpostCreated: action.Created})
+		case "authentik_group":
+			resources = append(resources, authentik.ManagedResources{GroupName: action.ID, GroupCreated: action.Created})
+		case "authentik_policy":
+			resources = append(resources, authentik.ManagedResources{PolicyPK: action.ID, PolicyCreated: action.Created})
+		}
+	}
+	if current.Provider.PK != 0 {
+		return nil, errors.New("incomplete Authentik transaction journal")
+	}
+	return resources, nil
 }
 func recoveryCmd(o *options) *cobra.Command {
 	var duration time.Duration

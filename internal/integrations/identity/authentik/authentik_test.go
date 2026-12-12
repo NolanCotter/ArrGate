@@ -145,3 +145,188 @@ func TestRemoveCreatedDeletesApplicationBeforeProvider(t *testing.T) {
 		t.Fatalf("err=%v got=%#v", err, got)
 	}
 }
+
+func TestFindGroupUsesExactNameAndRejectsDuplicates(t *testing.T) {
+	body := `{"results":[{"pk":"g-1","name":"media-users","is_superuser":false}]}`
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("missing bearer auth")
+		}
+		if r.URL.Path != "/api/v3/core/groups/" || !strings.Contains(r.URL.RawQuery, "name__iexact=media-users") {
+			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer s.Close()
+	client := Client{BaseURL: s.URL, Token: "secret", HTTP: s.Client()}
+	group, err := client.FindGroup(context.Background(), "media-users")
+	if err != nil || group == nil || group.PK != "g-1" {
+		t.Fatalf("%v %#v", err, group)
+	}
+	body = `{"results":[{"pk":"g-1","name":"media-users"},{"pk":"g-2","name":"media-users"}]}`
+	if _, err := client.FindGroup(context.Background(), "media-users"); err == nil || !strings.Contains(err.Error(), "multiple groups") {
+		t.Fatalf("expected duplicate group error, got %v", err)
+	}
+}
+
+func TestEnsureGroupCreatesThenRefusesSuperuserDrift(t *testing.T) {
+	existing := `{"results":[]}`
+	requests := 0
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/core/groups/":
+			_, _ = w.Write([]byte(existing))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/core/groups/":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["name"] != "media-users" || body["is_superuser"] != false {
+				t.Errorf("unexpected group body %#v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"pk":"g-1","name":"media-users","is_superuser":false}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer s.Close()
+	client := Client{BaseURL: s.URL, HTTP: s.Client()}
+	ctx := context.Background()
+
+	group, created, err := client.EnsureGroup(ctx, "media-users")
+	if err != nil || !created || group.PK != "g-1" {
+		t.Fatalf("create: %v created=%t %#v", err, created, group)
+	}
+
+	existing = `{"results":[{"pk":"g-1","name":"media-users","is_superuser":false}]}`
+	group, created, err = client.EnsureGroup(ctx, "media-users")
+	if err != nil || created || group.PK != "g-1" {
+		t.Fatalf("adopt: %v created=%t %#v", err, created, group)
+	}
+
+	existing = `{"results":[{"pk":"g-admin","name":"media-users","is_superuser":true}]}`
+	if _, _, err := client.EnsureGroup(ctx, "media-users"); err == nil || !strings.Contains(err.Error(), "superuser group") {
+		t.Fatalf("expected superuser refusal, got %v", err)
+	}
+	if requests != 4 {
+		t.Fatalf("unexpected request count %d", requests)
+	}
+}
+
+func TestEnsureExpressionPolicyCreatesAdoptsAndDetectsDrift(t *testing.T) {
+	existing := `{"results":[]}`
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/policies/expression/":
+			if !strings.Contains(r.URL.RawQuery, "name__iexact=media-mfa") {
+				t.Errorf("unexpected query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(existing))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/policies/expression/":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["expression"] != MFAExpression || body["execution_logging"] != false {
+				t.Errorf("unexpected policy body %#v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"pk":"p-1","name":"media-mfa","expression":"if not request.user:\n    return False\nreturn ak_user_has_authenticator(request.user)","execution_logging":false}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer s.Close()
+	client := Client{BaseURL: s.URL, HTTP: s.Client()}
+	ctx := context.Background()
+	plan := ExpressionPolicyPlan{Name: "media-mfa", Expression: MFAExpression}
+
+	policy, created, err := client.EnsureExpressionPolicy(ctx, plan)
+	if err != nil || !created || policy.PK != "p-1" {
+		t.Fatalf("create: %v created=%t %#v", err, created, policy)
+	}
+
+	existing = `{"results":[{"pk":"p-1","name":"media-mfa","expression":"# ArrGate-managed MFA policy: pass only with an enrolled authenticator.\r\nif not request.user or not request.user.is_authenticated:\r\n    return False\r\nreturn ak_user_has_authenticator(request.user)"}]}`
+	policy, created, err = client.EnsureExpressionPolicy(ctx, plan)
+	if err != nil || created || policy.PK != "p-1" {
+		t.Fatalf("adopt: %v created=%t %#v", err, created, policy)
+	}
+
+	existing = `{"results":[{"pk":"p-1","name":"media-mfa","expression":"return True"}]}`
+	if _, _, err := client.EnsureExpressionPolicy(ctx, plan); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("expected drift refusal, got %v", err)
+	}
+	if _, _, err := client.EnsureExpressionPolicy(ctx, ExpressionPolicyPlan{Name: "media-mfa"}); err == nil {
+		t.Fatal("expected empty expression error")
+	}
+}
+
+func TestMFAExpressionUsesAuthentikHelper(t *testing.T) {
+	if !strings.Contains(MFAExpression, "ak_user_has_authenticator(request.user)") {
+		t.Fatalf("MFA expression must use Authentik's documented helper: %s", MFAExpression)
+	}
+}
+
+func TestRemoveCreatedDeletesPolicyAndGroupLast(t *testing.T) {
+	var got []string
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer s.Close()
+	err := (Client{BaseURL: s.URL, HTTP: s.Client()}).RemoveCreated(context.Background(), ManagedResources{
+		OutpostPK: "op-1", OutpostCreated: true,
+		Provider: ProxyProvider{PK: 9}, ProviderCreated: true,
+		ApplicationSlug: "arrgate-sonarr", ApplicationCreated: true,
+		PolicyPK: "p-1", PolicyCreated: true,
+		GroupPK: "g-1", GroupName: "media-users", GroupCreated: true,
+	})
+	want := []string{
+		"DELETE /api/v3/outposts/instances/op-1/",
+		"DELETE /api/v3/core/applications/arrgate-sonarr/",
+		"DELETE /api/v3/providers/proxy/9/",
+		"DELETE /api/v3/policies/expression/p-1/",
+		"DELETE /api/v3/core/groups/g-1/",
+	}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("err=%v got=%#v", err, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order: got=%#v want=%#v", got, want)
+		}
+	}
+}
+
+func TestRemoveCreatedResolvesJournalGroupByName(t *testing.T) {
+	existing := `{"results":[{"pk":"g-1","name":"media-users"}]}`
+	var got []string
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(existing))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer s.Close()
+	client := Client{BaseURL: s.URL, HTTP: s.Client()}
+	ctx := context.Background()
+
+	if err := client.RemoveCreated(ctx, ManagedResources{GroupName: "media-users", GroupCreated: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"GET /api/v3/core/groups/", "DELETE /api/v3/core/groups/g-1/"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got=%#v", got)
+	}
+
+	existing = `{"results":[]}`
+	got = nil
+	if err := client.RemoveCreated(ctx, ManagedResources{GroupName: "media-users", GroupCreated: true}); err != nil {
+		t.Fatalf("already-absent group should be a no-op: %v", err)
+	}
+	if len(got) != 1 || got[0] != "GET /api/v3/core/groups/" {
+		t.Fatalf("got=%#v", got)
+	}
+}

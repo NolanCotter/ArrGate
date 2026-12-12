@@ -44,7 +44,58 @@ type ManagedResources struct {
 	// the providers).
 	OutpostPK      string
 	OutpostCreated bool
+	// Access-group and policy lifecycle. Groups and expression policies
+	// are recorded separately because either one can be created before
+	// the application that references it exists.
+	GroupPK       string
+	GroupName     string
+	GroupCreated  bool
+	PolicyPK      string
+	PolicyCreated bool
 }
+
+// Group is an Authentik user group. ArrGate only ever creates the named
+// group or adopts an existing non-superuser group; it never edits
+// membership or attributes.
+type Group struct {
+	PK          string `json:"pk"`
+	Name        string `json:"name"`
+	IsSuperuser bool   `json:"is_superuser"`
+	Parent      string `json:"parent"`
+}
+
+type groupPage struct {
+	Results []Group `json:"results"`
+}
+
+// ExpressionPolicy is an Authentik expression policy. ArrGate manages the
+// policy object only; binding it to a flow or application remains an
+// explicit operator action.
+type ExpressionPolicy struct {
+	PK               string `json:"pk"`
+	Name             string `json:"name"`
+	Expression       string `json:"expression"`
+	ExecutionLogging bool   `json:"execution_logging"`
+}
+
+type expressionPolicyPage struct {
+	Results []ExpressionPolicy `json:"results"`
+}
+
+// ExpressionPolicyPlan describes the named expression policy ArrGate ensures.
+type ExpressionPolicyPlan struct {
+	Name       string
+	Expression string
+}
+
+// MFAExpression is ArrGate's fixed, deterministic MFA requirement expression.
+// It passes only when the current user has at least one confirmed
+// authenticator device. Authentik documents ak_user_has_authenticator for
+// exactly this check.
+const MFAExpression = `# ArrGate-managed MFA policy: pass only with an enrolled authenticator.
+if not request.user or not request.user.is_authenticated:
+    return False
+return ak_user_has_authenticator(request.user)`
 
 // Outpost is an Authentik proxy outpost serving one or more proxy
 // providers.
@@ -245,6 +296,168 @@ func (c Client) deleteOutpost(ctx context.Context, pk string) error {
 	return nil
 }
 
+// FindGroup lists the real Authentik group resource by exact name. It is
+// read-only and safe during discovery/plan.
+func (c Client) FindGroup(ctx context.Context, name string) (*Group, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("authentik group name is required")
+	}
+	req, err := c.request(ctx, http.MethodGet, "/api/v3/core/groups/?name__iexact="+url.QueryEscape(name))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("list Authentik groups: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("authentik group list returned %s", resp.Status)
+	}
+	var page groupPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, fmt.Errorf("decode Authentik groups: %w", err)
+	}
+	if len(page.Results) == 0 {
+		return nil, nil
+	}
+	if len(page.Results) > 1 {
+		return nil, fmt.Errorf("authentik returned multiple groups named %q", name)
+	}
+	return &page.Results[0], nil
+}
+
+// EnsureGroup creates the named group when it is absent. An existing group is
+// adopted only when it is an ordinary (non-superuser) group; ArrGate refuses
+// to take over a privileged group and never edits membership.
+func (c Client) EnsureGroup(ctx context.Context, name string) (Group, bool, error) {
+	if strings.TrimSpace(name) == "" {
+		return Group{}, false, fmt.Errorf("authentik group name is required")
+	}
+	existing, err := c.FindGroup(ctx, name)
+	if err != nil {
+		return Group{}, false, err
+	}
+	if existing != nil {
+		if existing.IsSuperuser {
+			return Group{}, false, fmt.Errorf("existing group %q is a superuser group; refusing to manage it", name)
+		}
+		return *existing, false, nil
+	}
+	body := map[string]any{"name": name, "is_superuser": false}
+	var group Group
+	if err := c.postJSON(ctx, "/api/v3/core/groups/", body, http.StatusCreated, &group); err != nil {
+		return Group{}, false, err
+	}
+	return group, true, nil
+}
+
+// DeleteGroup removes the group with the given primary key.
+func (c Client) DeleteGroup(ctx context.Context, pk string) error {
+	if strings.TrimSpace(pk) == "" {
+		return fmt.Errorf("authentik group primary key is required")
+	}
+	req, err := c.request(ctx, http.MethodDelete, "/api/v3/core/groups/"+url.PathEscape(pk)+"/")
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("delete Authentik group returned %s", resp.Status)
+	}
+	return nil
+}
+
+// FindExpressionPolicy lists the real Authentik expression policy by exact
+// name. It is read-only and safe during discovery/plan.
+func (c Client) FindExpressionPolicy(ctx context.Context, name string) (*ExpressionPolicy, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("authentik expression policy name is required")
+	}
+	req, err := c.request(ctx, http.MethodGet, "/api/v3/policies/expression/?name__iexact="+url.QueryEscape(name))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("list Authentik expression policies: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("authentik expression policy list returned %s", resp.Status)
+	}
+	var page expressionPolicyPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, fmt.Errorf("decode Authentik expression policies: %w", err)
+	}
+	if len(page.Results) == 0 {
+		return nil, nil
+	}
+	if len(page.Results) > 1 {
+		return nil, fmt.Errorf("authentik returned multiple expression policies named %q", name)
+	}
+	return &page.Results[0], nil
+}
+
+// EnsureExpressionPolicy creates the named expression policy, or verifies an
+// existing one carries exactly the requested expression. Drift is refused
+// rather than overwritten, matching the provider/outpost policy.
+func (c Client) EnsureExpressionPolicy(ctx context.Context, plan ExpressionPolicyPlan) (ExpressionPolicy, bool, error) {
+	if strings.TrimSpace(plan.Name) == "" {
+		return ExpressionPolicy{}, false, fmt.Errorf("authentik expression policy name is required")
+	}
+	if strings.TrimSpace(plan.Expression) == "" {
+		return ExpressionPolicy{}, false, fmt.Errorf("authentik expression policy %q requires an expression", plan.Name)
+	}
+	existing, err := c.FindExpressionPolicy(ctx, plan.Name)
+	if err != nil {
+		return ExpressionPolicy{}, false, err
+	}
+	if existing != nil {
+		if normalizeExpression(existing.Expression) != normalizeExpression(plan.Expression) {
+			return ExpressionPolicy{}, false, fmt.Errorf("existing expression policy %q does not match ArrGate's requested expression; refusing to overwrite", plan.Name)
+		}
+		return *existing, false, nil
+	}
+	body := map[string]any{"name": plan.Name, "expression": plan.Expression, "execution_logging": false}
+	var policy ExpressionPolicy
+	if err := c.postJSON(ctx, "/api/v3/policies/expression/", body, http.StatusCreated, &policy); err != nil {
+		return ExpressionPolicy{}, false, err
+	}
+	return policy, true, nil
+}
+
+// DeleteExpressionPolicy removes the expression policy with the given primary
+// key.
+func (c Client) DeleteExpressionPolicy(ctx context.Context, pk string) error {
+	if strings.TrimSpace(pk) == "" {
+		return fmt.Errorf("authentik expression policy primary key is required")
+	}
+	req, err := c.request(ctx, http.MethodDelete, "/api/v3/policies/expression/"+url.PathEscape(pk)+"/")
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("delete Authentik expression policy returned %s", resp.Status)
+	}
+	return nil
+}
+
+// normalizeExpression collapses indentation and line-ending differences so a
+// policy round-tripped through Authentik compares equal to its source.
+func normalizeExpression(expression string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(expression, "\r\n", "\n")), "\n")
+}
+
 func (c Client) RemoveCreated(ctx context.Context, r ManagedResources) error {
 	if r.OutpostCreated {
 		if err := c.deleteOutpost(ctx, r.OutpostPK); err != nil {
@@ -257,7 +470,32 @@ func (c Client) RemoveCreated(ctx context.Context, r ManagedResources) error {
 		}
 	}
 	if r.ProviderCreated {
-		return c.deleteProvider(ctx, r.Provider.PK)
+		if err := c.deleteProvider(ctx, r.Provider.PK); err != nil {
+			return err
+		}
+	}
+	if r.PolicyCreated {
+		if err := c.DeleteExpressionPolicy(ctx, r.PolicyPK); err != nil {
+			return err
+		}
+	}
+	if r.GroupCreated {
+		pk := r.GroupPK
+		if pk == "" && r.GroupName != "" {
+			// Journal records carry the human-readable group name; resolve
+			// it again and treat an already-absent group as deleted.
+			group, err := c.FindGroup(ctx, r.GroupName)
+			if err != nil {
+				return err
+			}
+			if group == nil {
+				return nil
+			}
+			pk = group.PK
+		}
+		if err := c.DeleteGroup(ctx, pk); err != nil {
+			return err
+		}
 	}
 	return nil
 }

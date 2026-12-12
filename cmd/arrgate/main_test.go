@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/NolanCotter/ArrGate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/transaction"
 )
 
 func TestApplyAndRollbackManagedCaddyArtifact(t *testing.T) {
@@ -125,5 +126,41 @@ func TestConfigValidateAndTransactionListCommands(t *testing.T) {
 	root.SetArgs([]string{"--state-dir", stateDir, "transactions", "list", "--json"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAuthentikExternalResourcesPreserveJournalOrder(t *testing.T) {
+	journal := transaction.Journal{External: []transaction.ExternalAction{
+		{Kind: "authentik_group", ID: "media-users", Created: true},
+		{Kind: "authentik_policy", ID: "p-1", Created: true},
+		{Kind: "authentik_proxy_provider", ID: "9", Created: true},
+		{Kind: "authentik_application", ID: "arrgate-sonarr", Created: true},
+		{Kind: "authentik_outpost", ID: "op-1", Created: true},
+	}}
+	resources, err := authentikExternalResources(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources) != 4 {
+		t.Fatalf("expected four records, got %#v", resources)
+	}
+	if resources[0].GroupName != "media-users" || resources[1].PolicyPK != "p-1" {
+		t.Fatalf("group/policy order: %#v", resources)
+	}
+	if resources[2].Provider.PK != 9 || resources[2].ApplicationSlug != "arrgate-sonarr" {
+		t.Fatalf("provider/application pairing: %#v", resources[2])
+	}
+	if !resources[3].OutpostCreated || resources[3].OutpostPK != "op-1" {
+		t.Fatalf("outpost record must be last so reverse deletion removes it first: %#v", resources)
+	}
+}
+
+func TestAuthentikExternalResourcesRejectsDanglingProvider(t *testing.T) {
+	journal := transaction.Journal{External: []transaction.ExternalAction{{Kind: "authentik_proxy_provider", ID: "9", Created: true}}}
+	if _, err := authentikExternalResources(journal); err == nil {
+		t.Fatal("expected incomplete journal error")
+	}
+	if _, err := authentikExternalResources(transaction.Journal{External: []transaction.ExternalAction{{Kind: "authentik_proxy_provider", ID: "not-a-number"}}}); err == nil {
+		t.Fatal("expected invalid provider ID error")
 	}
 }

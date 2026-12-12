@@ -41,3 +41,21 @@ func TestValidateRejectsUnknownSecurityEnums(t *testing.T) {
 		t.Fatal("expected strategy or policy validation failure")
 	}
 }
+
+func TestValidateRejectsBlankAndDuplicatePolicyGroups(t *testing.T) {
+	c := Default()
+	c.Identity.BaseURL = "https://auth.example.test"
+	c.Policies["admins"] = Policy{Groups: []string{" "}}
+	c.Applications["sonarr"] = Application{Enabled: true, Hostname: "sonarr.example.test", Upstream: "http://sonarr:8989", Policy: "admins", API: API{Exposure: "internal"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected blank group failure")
+	}
+	c.Policies["admins"] = Policy{Groups: []string{"media-users", "media-users"}}
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected duplicate group failure")
+	}
+	c.Policies["admins"] = Policy{Groups: []string{"media-users", "media-admins"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("distinct groups should validate: %v", err)
+	}
+}
