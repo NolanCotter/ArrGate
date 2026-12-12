@@ -1,7 +1,7 @@
 package transaction
 
 import (
-	"github.com/arrgate/arrgate/internal/state"
+	"github.com/NolanCotter/ArrGate/internal/state"
 	"os"
 	"path/filepath"
 	"testing"

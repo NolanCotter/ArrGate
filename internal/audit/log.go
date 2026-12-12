@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/arrgate/arrgate/internal/state"
+	"github.com/NolanCotter/ArrGate/internal/state"
 )
 
 var sensitive = regexp.MustCompile(`(?i)(token|secret|password|cookie|authorization|api[_-]?key)`)

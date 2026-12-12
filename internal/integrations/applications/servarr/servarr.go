@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/arrgate/arrgate/internal/integrations/applications/arr"
+	"github.com/NolanCotter/ArrGate/internal/integrations/applications/arr"
 )
 
 type Update struct {

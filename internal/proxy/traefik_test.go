@@ -1,7 +1,7 @@
 package proxy
 
 import (
-	"github.com/arrgate/arrgate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/config"
 	"strings"
 	"testing"
 )

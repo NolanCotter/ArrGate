@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/arrgate/arrgate/internal/state"
+	"github.com/NolanCotter/ArrGate/internal/state"
 )
 
 func TestExtendRenewsActiveLease(t *testing.T) {

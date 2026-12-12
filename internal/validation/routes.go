@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arrgate/arrgate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/config"
 )
 
 // CheckResult is a portable verification result for CLI, TUI, and JSON clients.

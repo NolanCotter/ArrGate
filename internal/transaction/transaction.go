@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arrgate/arrgate/internal/state"
+	"github.com/NolanCotter/ArrGate/internal/state"
 )
 
 type FileAction struct {

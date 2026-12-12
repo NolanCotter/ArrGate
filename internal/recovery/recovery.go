@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/arrgate/arrgate/internal/state"
+	"github.com/NolanCotter/ArrGate/internal/state"
 )
 
 type Lease struct {

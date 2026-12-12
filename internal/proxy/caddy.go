@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/arrgate/arrgate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/config"
 )
 
 type CaddyRunner interface {

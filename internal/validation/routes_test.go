@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/arrgate/arrgate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/config"
 )
 
 func TestHeaderSpoofingFailsVerification(t *testing.T) {

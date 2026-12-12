@@ -1,4 +1,4 @@
-module github.com/arrgate/arrgate
+module github.com/NolanCotter/ArrGate
 
 go 1.23.0
 

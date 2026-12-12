@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/arrgate/arrgate/internal/config"
-	"github.com/arrgate/arrgate/internal/discovery"
+	"github.com/NolanCotter/ArrGate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/discovery"
 )
 
 func TestBundleNeverIncludesSecretReference(t *testing.T) {

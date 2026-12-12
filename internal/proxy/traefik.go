@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/arrgate/arrgate/internal/config"
+	"github.com/NolanCotter/ArrGate/internal/config"
 )
 
 func TraefikDynamic(c config.Config) ([]byte, error) {
