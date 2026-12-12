@@ -17,7 +17,10 @@
 - [x] Add Traefik and Nginx managed adapters (dynamic config / server generation with forward-auth header stripping; Caddy remains the only validate-and-reload path).
 - [x] Add Authelia adapter: managed access_control generation (policy/group mapping from ArrGate policies) plus `authelia validate-config` validation; generated YAML live-validated against the real Authelia binary (2026-12-12). Authelia has no management API, so generation+validation is the adapter shape; merging into configuration.yml and restarting Authelia stays operator-side.
 - [x] Add NPM managed generation: deterministic Nginx Proxy Manager proxy-host payloads (`arrgate.npm.json`) for import via the NPM API. Certificate provisioning and access-list auth remain NPM-side (NPM has no forward-auth equivalent); a live NPM API client is a possible follow-up.
-- [ ] Add all remaining application adapters and their real integration tests.
-- [ ] Expand the Bubble Tea wizard/dashboard and release hardening.
+- [x] Application capability guard: `config.Validate` refuses `external_auth` for catalog apps that do not support it (`jellyfin`/`plex`/`emby`/`audiobookshelf`/`qbittorrent`/`sabnzbd`/`seerr`/`bazarr`), naming the recommended strategy and caveat.
+- [x] Bounded native readiness probes for SABnzbd and Bazarr (documented API-key endpoints), wired into the apply readiness pass after Compose reconciliation, with mock-HTTP tests.
+- [ ] Remaining application adapters, each with a real container-backed test: qBittorrent needs a session-login adapter (`/api/v2/auth/login`, then `/api/v2/app/version`) because it has no API-key status endpoint; Seerr/Jellyfin/Plex/Emby/Audiobookshelf each need one documented key/public probe and a disposable-image integration test. Their configs stay untouched by design (native auth retained).
+- [x] Dashboard hardening: `r` rescans through the same discovery path, `?` expands help, failed rescans keep the last report and surface the error, with model tests; the release workflow now gates goreleaser on gofmt/vet/`go test -race`.
+- [ ] Bubble Tea setup wizard: guided init → import → policy → plan flow with a non-interactive fallback; next slice is a testable state machine (steps, validation, golden `View` tests) wired to `arrgate init --wizard`.
 
 The unchecked items intentionally remain visible: ArrGate fails safe rather than claiming unimplemented infrastructure operations succeeded.
