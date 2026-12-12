@@ -11,8 +11,10 @@
 - [x] Model managed private-network isolation and block External authentication plans with discovered published backend ports.
 - [x] Enforce external-auth isolation preflight during apply and expose it as an operator-facing command.
 - [x] Add config inspection, transaction history, recovery-lease extension, and shared Lidarr/Readarr Servarr adapter coverage.
-- [ ] Complete Authentik group/MFA-policy and outpost lifecycle, then add authenticated end-to-end deployment tests.
-- [ ] Add live Traefik, Nginx, NPM, and Authelia adapters.
+- [x] Authentik outpost lifecycle: find/ensure (proxy type + exact provider set, drift refused)/delete, wired into apply with rollback ordering before providers.
+- [ ] Complete Authentik group/MFA-policy lifecycle, then add authenticated end-to-end deployment tests.
+- [x] Add Traefik and Nginx managed adapters (dynamic config / server generation with forward-auth header stripping; Caddy remains the only validate-and-reload path).
+- [ ] Add NPM and Authelia adapters.
 - [ ] Add all remaining application adapters and their real integration tests.
 - [ ] Expand the Bubble Tea wizard/dashboard and release hardening.
 

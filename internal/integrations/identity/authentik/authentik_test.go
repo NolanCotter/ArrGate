@@ -58,6 +58,81 @@ func TestEnsureForwardAuthApplicationCreatesProviderThenApplication(t *testing.T
 	}
 }
 
+func TestEnsureOutpostCreatesAndDetectsDrift(t *testing.T) {
+	existing := ""
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v3/outposts/instances/"):
+			if !strings.Contains(r.URL.RawQuery, "name__iexact=arrgate-outpost") {
+				t.Errorf("unexpected query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(existing))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/outposts/instances/":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["type"] != "proxy" {
+				t.Errorf("unexpected outpost body %#v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"pk":"op-1","name":"arrgate-outpost","type":"proxy","providers":[9]}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer s.Close()
+	client := Client{BaseURL: s.URL, Token: "x", HTTP: s.Client()}
+	ctx := context.Background()
+
+	existing = `{"results":[]}`
+	outpost, created, err := client.EnsureOutpost(ctx, OutpostPlan{Name: "arrgate-outpost", ProviderPKs: []int{9}})
+	if err != nil || !created || outpost.PK != "op-1" {
+		t.Fatalf("create: %v created=%v %#v", err, created, outpost)
+	}
+
+	existing = `{"results":[{"pk":"op-1","name":"arrgate-outpost","type":"proxy","providers":[9]}]}`
+	outpost, created, err = client.EnsureOutpost(ctx, OutpostPlan{Name: "arrgate-outpost", ProviderPKs: []int{9}})
+	if err != nil || created || outpost.PK != "op-1" {
+		t.Fatalf("existing match: %v created=%v %#v", err, created, outpost)
+	}
+
+	existing = `{"results":[{"pk":"op-1","name":"arrgate-outpost","type":"proxy","providers":[7]}]}`
+	if _, _, err := client.EnsureOutpost(ctx, OutpostPlan{Name: "arrgate-outpost", ProviderPKs: []int{9}}); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("expected drift refusal, got %v", err)
+	}
+
+	if _, _, err := client.EnsureOutpost(ctx, OutpostPlan{Name: "arrgate-outpost"}); err == nil {
+		t.Fatal("expected at-least-one-provider error")
+	}
+}
+
+func TestRemoveCreatedDeletesOutpostFirst(t *testing.T) {
+	var got []string
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer s.Close()
+	err := (Client{BaseURL: s.URL, HTTP: s.Client()}).RemoveCreated(context.Background(), ManagedResources{
+		Provider: ProxyProvider{PK: 9}, ProviderCreated: true,
+		ApplicationSlug: "arrgate-sonarr", ApplicationCreated: true,
+		OutpostPK: "op-1", OutpostCreated: true,
+	})
+	want := []string{
+		"DELETE /api/v3/outposts/instances/op-1/",
+		"DELETE /api/v3/core/applications/arrgate-sonarr/",
+		"DELETE /api/v3/providers/proxy/9/",
+	}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("err=%v got=%#v", err, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order: got=%#v want=%#v", got, want)
+		}
+	}
+}
+
 func TestRemoveCreatedDeletesApplicationBeforeProvider(t *testing.T) {
 	var got []string
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

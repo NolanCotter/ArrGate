@@ -513,6 +513,7 @@ func applyAuthentik(cmd *cobra.Command, c config.Config, tx *transaction.Transac
 		return nil, err
 	}
 	var created []authentik.ManagedResources
+	var providerPKs []int
 	for id, a := range c.Applications {
 		if !a.Enabled {
 			continue
@@ -522,12 +523,28 @@ func applyAuthentik(cmd *cobra.Command, c config.Config, tx *transaction.Transac
 		if err != nil {
 			return created, err
 		}
+		providerPKs = append(providerPKs, result.Provider.PK)
 		if result.ProviderCreated || result.ApplicationCreated {
 			created = append(created, result)
 			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_proxy_provider", ID: fmt.Sprintf("%d", result.Provider.PK), Created: result.ProviderCreated}); err != nil {
 				return created, err
 			}
 			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_application", ID: result.ApplicationSlug, Created: result.ApplicationCreated}); err != nil {
+				return created, err
+			}
+		}
+	}
+	if len(providerPKs) > 0 {
+		outpostName := managedSlug(c.Installation.Name, "outpost")
+		outpost, createdOutpost, err := client.EnsureOutpost(cmd.Context(), authentik.OutpostPlan{Name: outpostName, ProviderPKs: providerPKs})
+		if err != nil {
+			return created, err
+		}
+		if createdOutpost {
+			// Appended last so reverse-order cleanup deletes the
+			// outpost before the providers it references.
+			created = append(created, authentik.ManagedResources{OutpostPK: outpost.PK, OutpostCreated: true})
+			if err := tx.RecordExternal(transaction.ExternalAction{Kind: "authentik_outpost", ID: outpost.PK, Created: true}); err != nil {
 				return created, err
 			}
 		}
