@@ -103,19 +103,60 @@ func newRoot() *cobra.Command {
 	return root
 }
 func initCmd(o *options) *cobra.Command {
-	return &cobra.Command{Use: "init", Short: "write a validated starter configuration", RunE: func(cmd *cobra.Command, args []string) error {
+	var wizardMode bool
+	cmd := &cobra.Command{Use: "init", Short: "write a validated starter configuration", RunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := os.Stat(o.configPath); err == nil {
 			return fmt.Errorf("%s already exists", o.configPath)
 		}
-		b, err := config.Default().Marshal()
+		c := config.Default()
+		imported := 0
+		if wizardMode && !o.nonInteractive && !o.json {
+			model, err := tea.NewProgram(tui.NewWizard(c)).Run()
+			if err != nil {
+				return err
+			}
+			w, ok := model.(tui.Wizard)
+			if !ok || w.Done() == nil || w.Done().Cancelled {
+				return fmt.Errorf("wizard cancelled; no configuration written")
+			}
+			c = w.Done().Config
+			if path := w.Done().ImportPath; path != "" {
+				seed, err := loadConfig(path)
+				if err != nil {
+					return fmt.Errorf("import %s: %w", path, err)
+				}
+				for name, policy := range seed.Policies {
+					if _, exists := c.Policies[name]; !exists {
+						c.Policies[name] = policy
+					}
+				}
+				for name, application := range seed.Applications {
+					if _, exists := c.Applications[name]; !exists {
+						c.Applications[name] = application
+						imported++
+					}
+				}
+			}
+		}
+		b, err := c.Marshal()
 		if err != nil {
 			return err
 		}
 		if err := os.WriteFile(o.configPath, b, 0600); err != nil {
 			return err
 		}
-		return emit(o, map[string]string{"created": o.configPath})
+		result := map[string]any{"created": o.configPath}
+		if imported > 0 {
+			result["imported_applications"] = imported
+			result["warning"] = "Imported applications are disabled drafts; set real domains and identity URLs, then review and enable each one explicitly."
+		}
+		if wizardMode && (o.nonInteractive || o.json) {
+			result["wizard"] = "skipped (non-interactive); wrote defaults"
+		}
+		return emit(o, result)
 	}}
+	cmd.Flags().BoolVar(&wizardMode, "wizard", false, "guided setup (falls back to defaults with --non-interactive or --json)")
+	return cmd
 }
 func configCmd(o *options) *cobra.Command {
 	cmd := &cobra.Command{Use: "config", Short: "inspect and validate ArrGate configuration"}
